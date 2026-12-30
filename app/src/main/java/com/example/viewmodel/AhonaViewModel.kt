@@ -1,0 +1,700 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.provider.Settings
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AhonaAiService
+import com.example.data.AhonaDatabase
+import com.example.data.GitHubClient
+import com.example.data.SettingsStore
+import com.example.data.TelegramClient
+import com.example.data.TranscriptEntity
+import com.example.data.WorkspaceRepository
+import com.example.device.DeviceActionExecutor
+import com.example.model.AhonaActionType
+import com.example.model.AhonaSettings
+import com.example.model.AhonaTab
+import com.example.model.AssistantStatus
+import com.example.model.DeviceActionLog
+import com.example.model.ForgeSection
+import com.example.model.GamingMacro
+import com.example.model.GitHubRepoInfo
+import com.example.model.TranscriptEntry
+import com.example.model.WorkspaceFile
+import com.example.service.AhonaAccessibilityService
+import com.example.service.AhonaOverlayService
+import com.example.voice.AhonaVoiceEngine
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.content
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+private const val TAG = "AhonaViewModel"
+
+class AhonaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settingsStore = SettingsStore(application)
+    private val workspaceRepo = WorkspaceRepository(application)
+    private val aiService = AhonaAiService()
+    private val gitHubClient = GitHubClient()
+    private val telegramClient = TelegramClient()
+    private val deviceExecutor = DeviceActionExecutor(application)
+    private val transcriptDao = AhonaDatabase.getInstance(application).transcriptDao()
+
+    private val conversationHistory = mutableListOf<Content>()
+
+    private val voiceEngine = AhonaVoiceEngine(
+        context = application,
+        onSpeechResult = { spoken -> handleVoiceInput(spoken) },
+        onSpeechError = { err ->
+            _status.value = AssistantStatus.ERROR
+            _statusNote.value = err
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(2400L)
+                if (_status.value == AssistantStatus.ERROR) {
+                    _status.value = AssistantStatus.STANDBY
+                }
+            }
+        },
+        onListeningChanged = { listening ->
+            if (listening) {
+                _status.value = AssistantStatus.LISTENING
+                _statusNote.value = "Listening in any language…"
+            } else if (_status.value == AssistantStatus.LISTENING) {
+                _status.value = AssistantStatus.STANDBY
+            }
+        },
+        onSpeakingChanged = { speaking ->
+            if (speaking) {
+                _status.value = AssistantStatus.SPEAKING
+            } else if (_status.value == AssistantStatus.SPEAKING) {
+                _status.value = AssistantStatus.STANDBY
+                _statusNote.value = ""
+            }
+        }
+    )
+
+    val voiceAmplitude: StateFlow<Float> = voiceEngine.amplitude
+    val livePartialSpeech: StateFlow<String> = voiceEngine.partialText
+    val isOverlayRunning: StateFlow<Boolean> = AhonaOverlayService.isRunning
+    val isAccessibilityConnected: StateFlow<Boolean> = AhonaAccessibilityService.isConnected
+    val activeScreenPackage: StateFlow<String> = AhonaAccessibilityService.activePackage
+
+    private val _selectedTab = MutableStateFlow(AhonaTab.VOICE)
+    val selectedTab: StateFlow<AhonaTab> = _selectedTab.asStateFlow()
+
+    private val _forgeSection = MutableStateFlow(ForgeSection.FILES)
+    val forgeSection: StateFlow<ForgeSection> = _forgeSection.asStateFlow()
+
+    private val _status = MutableStateFlow(AssistantStatus.STANDBY)
+    val status: StateFlow<AssistantStatus> = _status.asStateFlow()
+
+    private val _statusNote = MutableStateFlow("Tap the crimson eye or speak to Ahona.")
+    val statusNote: StateFlow<String> = _statusNote.asStateFlow()
+
+    private val _streamingReply = MutableStateFlow("")
+    val streamingReply: StateFlow<String> = _streamingReply.asStateFlow()
+
+    private val _settings = MutableStateFlow(settingsStore.load())
+    val settings: StateFlow<AhonaSettings> = _settings.asStateFlow()
+
+    private val _settingsOpen = MutableStateFlow(false)
+    val settingsOpen: StateFlow<Boolean> = _settingsOpen.asStateFlow()
+
+    private val _files = MutableStateFlow<List<WorkspaceFile>>(workspaceRepo.listFiles())
+    val files: StateFlow<List<WorkspaceFile>> = _files.asStateFlow()
+
+    private val _activeFileName = MutableStateFlow("")
+    val activeFileName: StateFlow<String> = _activeFileName.asStateFlow()
+
+    private val _activeFileContent = MutableStateFlow("")
+    val activeFileContent: StateFlow<String> = _activeFileContent.asStateFlow()
+
+    private val _codeOutput = MutableStateFlow("")
+    val codeOutput: StateFlow<String> = _codeOutput.asStateFlow()
+
+    private val _isGeneratingCode = MutableStateFlow(false)
+    val isGeneratingCode: StateFlow<Boolean> = _isGeneratingCode.asStateFlow()
+
+    private val _githubUser = MutableStateFlow("")
+    val githubUser: StateFlow<String> = _githubUser.asStateFlow()
+
+    private val _githubRepos = MutableStateFlow<List<GitHubRepoInfo>>(emptyList())
+    val githubRepos: StateFlow<List<GitHubRepoInfo>> = _githubRepos.asStateFlow()
+
+    private val _githubBusy = MutableStateFlow(false)
+    val githubBusy: StateFlow<Boolean> = _githubBusy.asStateFlow()
+
+    private val _githubMessage = MutableStateFlow("")
+    val githubMessage: StateFlow<String> = _githubMessage.asStateFlow()
+
+    private val _telegramStatus = MutableStateFlow("")
+    val telegramStatus: StateFlow<String> = _telegramStatus.asStateFlow()
+
+    private val _macros = MutableStateFlow(settingsStore.loadMacros())
+    val macros: StateFlow<List<GamingMacro>> = _macros.asStateFlow()
+
+    private val _actionLogs = MutableStateFlow<List<DeviceActionLog>>(emptyList())
+    val actionLogs: StateFlow<List<DeviceActionLog>> = _actionLogs.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    val transcript: StateFlow<List<TranscriptEntry>> = transcriptDao.observeRecent()
+        .map { list ->
+            list.map {
+                TranscriptEntry(
+                    id = it.id,
+                    isUser = it.isUser,
+                    text = it.text,
+                    actionTag = it.actionTag,
+                    languageCode = it.languageCode,
+                    timestampMs = it.timestampMs
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun selectTab(tab: AhonaTab) {
+        _selectedTab.value = tab
+    }
+
+    fun selectForgeSection(section: ForgeSection) {
+        _forgeSection.value = section
+    }
+
+    fun setSettingsOpen(open: Boolean) {
+        _settingsOpen.value = open
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    fun toggleEyeListening() {
+        when (_status.value) {
+            AssistantStatus.LISTENING -> voiceEngine.stopListening()
+            AssistantStatus.SPEAKING -> voiceEngine.stopSpeaking()
+            AssistantStatus.THINKING, AssistantStatus.EXECUTING -> Unit
+            AssistantStatus.STANDBY, AssistantStatus.ERROR -> {
+                voiceEngine.startListening(_settings.value.preferredLanguage)
+            }
+        }
+    }
+
+    fun stopSpeaking() {
+        voiceEngine.stopSpeaking()
+    }
+
+    fun startListeningFromOverlay() {
+        _selectedTab.value = AhonaTab.VOICE
+        voiceEngine.startListening(_settings.value.preferredLanguage)
+    }
+
+    private fun handleVoiceInput(spoken: String) {
+        val cleaned = spoken.trim()
+        if (cleaned.isBlank()) return
+        // Strip optional wake word prefix if spoken ("Hey Ahona open Telegram")
+        val wakeStripped = cleaned
+            .replace(Regex("^(hey|hi|ok|ওহে|হেই)\\s+(ahona|অহনা)[,.\\s]*", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { cleaned }
+        submitCommand(wakeStripped, attachedImage = null)
+    }
+
+    fun submitCommand(rawText: String, attachedImage: Bitmap?) {
+        val prompt = rawText.trim()
+        if (prompt.isBlank() && attachedImage == null) return
+        if (_status.value == AssistantStatus.THINKING || _status.value == AssistantStatus.EXECUTING) {
+            return
+        }
+        val displayPrompt = prompt.ifBlank { "Inspect this image for me." }
+
+        viewModelScope.launch {
+            _status.value = AssistantStatus.THINKING
+            _statusNote.value = "Channeling Gemini neural link…"
+            _streamingReply.value = ""
+            appendTranscript(isUser = true, text = displayPrompt, actionTag = if (attachedImage != null) "VISION" else "")
+
+            try {
+                val screenText = AhonaAccessibilityService.getActive()?.captureScreenText(1200)
+                val response = aiService.sendCommand(
+                    userPrompt = displayPrompt,
+                    history = conversationHistory.toList().takeLast(12),
+                    preferredLanguage = _settings.value.preferredLanguage,
+                    screenSnapshot = screenText,
+                    attachedImage = attachedImage,
+                    onPartialReply = { partial ->
+                        _streamingReply.value = partial
+                    }
+                )
+
+                conversationHistory.add(content("user") { text(displayPrompt) })
+                conversationHistory.add(content("model") { text(response.reply) })
+
+                val actionSummary = if (response.action != AhonaActionType.NONE) {
+                    _status.value = AssistantStatus.EXECUTING
+                    _statusNote.value = "Executing ${response.action.wireName}…"
+                    executeStructuredAction(
+                        action = response.action,
+                        target = response.target,
+                        content = response.content,
+                        fileName = response.fileName
+                    )
+                } else ""
+
+                _streamingReply.value = ""
+                appendTranscript(
+                    isUser = false,
+                    text = response.reply,
+                    actionTag = actionSummary,
+                    languageCode = response.languageCode
+                )
+
+                if (_settings.value.speakResponses) {
+                    voiceEngine.speak(
+                        text = response.reply,
+                        languageCode = response.languageCode,
+                        pitch = _settings.value.voicePitch,
+                        rate = _settings.value.voiceRate
+                    )
+                } else {
+                    _status.value = AssistantStatus.STANDBY
+                    _statusNote.value = actionSummary.ifBlank { "Ready." }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Gemini command timed out", e)
+                _streamingReply.value = ""
+                _status.value = AssistantStatus.ERROR
+                _statusNote.value = "Neural link timed out. Please try again."
+                appendTranscript(false, "Request timed out. Please try again.", "TIMEOUT")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val detail = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: e.message?.takeIf { it.isNotBlank() }
+                    ?: "AI request failed."
+                val label = e::class.simpleName ?: "Exception"
+                Log.e(TAG, "Gemini command failed [$label]: $detail", e)
+                _streamingReply.value = ""
+                _status.value = AssistantStatus.ERROR
+                _statusNote.value = detail
+                appendTranscript(false, "Error ($label): $detail", "ERROR")
+            }
+        }
+    }
+
+    private suspend fun executeStructuredAction(
+        action: AhonaActionType,
+        target: String,
+        content: String,
+        fileName: String
+    ): String {
+        val log = when (action) {
+            AhonaActionType.OPEN_APP -> {
+                val res = deviceExecutor.launchAppByName(target)
+                DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
+            }
+            AhonaActionType.PLAY_YOUTUBE -> {
+                val res = deviceExecutor.playYouTube(target)
+                DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
+            }
+            AhonaActionType.OPEN_CAMERA -> {
+                val res = deviceExecutor.openCamera()
+                DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
+            }
+            AhonaActionType.CALL_CONTACT -> {
+                val res = deviceExecutor.callNumber(target)
+                DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
+            }
+            AhonaActionType.SEND_SMS -> {
+                val res = deviceExecutor.composeSms(target, content)
+                DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
+            }
+            AhonaActionType.WHATSAPP_MSG -> {
+                val res = deviceExecutor.openWhatsAppMessage(target, content)
+                DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
+            }
+            AhonaActionType.TELEGRAM_MSG -> {
+                val botToken = _settings.value.telegramBotToken
+                val chatId = target.ifBlank { _settings.value.telegramDefaultChatId }
+                if (botToken.isNotBlank() && chatId.isNotBlank() && content.isNotBlank()) {
+                    val sent = telegramClient.sendMessage(botToken, chatId, content)
+                    DeviceActionLog(
+                        title = "Telegram Bot",
+                        detail = sent.getOrElse { it.localizedMessage ?: "Failed" },
+                        success = sent.isSuccess
+                    )
+                } else {
+                    val res = deviceExecutor.openTelegramMessage(content)
+                    DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
+                }
+            }
+            AhonaActionType.CREATE_FILE -> {
+                val name = fileName.ifBlank { target.ifBlank { "ahona_note.txt" } }
+                val res = workspaceRepo.writeFile(name, content)
+                refreshFiles()
+                if (res.isSuccess) {
+                    _activeFileName.value = res.getOrThrow().name
+                    _activeFileContent.value = content
+                }
+                DeviceActionLog(
+                    title = "Create File",
+                    detail = res.fold(
+                        onSuccess = { "Saved ${it.name} (${it.sizeBytes} B)" },
+                        onFailure = { it.localizedMessage ?: "Write failed" }
+                    ),
+                    success = res.isSuccess
+                )
+            }
+            AhonaActionType.GENERATE_CODE -> {
+                val safeName = fileName.ifBlank { "generated_script.py" }
+                _selectedTab.value = AhonaTab.FORGE
+                _forgeSection.value = ForgeSection.BUILDER
+                generateCode(spec = content.ifBlank { target }, fileName = safeName, language = safeName.substringAfterLast(".", "python"))
+                DeviceActionLog(title = "Code Builder", detail = "Generating $safeName", success = true)
+            }
+            AhonaActionType.GITHUB_PUSH -> {
+                _selectedTab.value = AhonaTab.FORGE
+                _forgeSection.value = ForgeSection.GITHUB
+                DeviceActionLog(title = "GitHub Push", detail = "Opened GitHub panel for ${fileName.ifBlank { target }}", success = true)
+            }
+            AhonaActionType.GAMING_TAP -> {
+                val macro = _macros.value.firstOrNull {
+                    it.label.contains(target, ignoreCase = true)
+                } ?: _macros.value.firstOrNull()
+                if (macro != null) {
+                    triggerGamingMacro(macro)
+                } else {
+                    DeviceActionLog(title = "Gaming Macro", detail = "No macro configured.", success = false)
+                }
+            }
+            AhonaActionType.READ_SCREEN -> {
+                val svc = AhonaAccessibilityService.getActive()
+                val ok = svc != null
+                DeviceActionLog(
+                    title = "Read Screen",
+                    detail = if (ok) "Captured active screen context." else "Enable Accessibility Hook in Control tab.",
+                    success = ok
+                )
+            }
+            AhonaActionType.OPEN_SETTINGS -> {
+                _settingsOpen.value = true
+                DeviceActionLog(title = "Settings", detail = "Opened Ahona Settings drawer.", success = true)
+            }
+            AhonaActionType.NONE -> return ""
+        }
+        recordActionLog(log)
+        return log.title
+    }
+
+    fun launchQuickApp(appName: String) {
+        val res = deviceExecutor.launchAppByName(appName)
+        recordActionLog(DeviceActionLog(title = res.title, detail = res.detail, success = res.success))
+        _toastMessage.value = res.detail
+    }
+
+    fun triggerGamingMacro(macro: GamingMacro): DeviceActionLog {
+        val svc = AhonaAccessibilityService.getActive()
+        val log = if (svc == null) {
+            DeviceActionLog(
+                title = macro.label,
+                detail = "Enable Ahona Automation Hook in Accessibility Settings first.",
+                success = false
+            )
+        } else {
+            svc.performNormalizedTap(macro.xPercent, macro.yPercent)
+            DeviceActionLog(
+                title = macro.label,
+                detail = "Dispatched tap at (${(macro.xPercent * 100).toInt()}%, ${(macro.yPercent * 100).toInt()}%).",
+                success = true
+            )
+        }
+        recordActionLog(log)
+        _toastMessage.value = log.detail
+        return log
+    }
+
+    fun addGamingMacro(label: String, xPercent: Float, yPercent: Float, intervalMs: Long) {
+        val clean = label.trim().ifBlank { "Tap Point" }
+        val updated = _macros.value + GamingMacro(
+            id = "macro_${System.nanoTime()}",
+            label = clean,
+            xPercent = xPercent.coerceIn(0.05f, 0.95f),
+            yPercent = yPercent.coerceIn(0.05f, 0.95f),
+            intervalMs = intervalMs.coerceIn(100L, 5000L)
+        )
+        _macros.value = updated
+        settingsStore.saveMacros(updated)
+    }
+
+    fun deleteGamingMacro(id: String) {
+        val updated = _macros.value.filterNot { it.id == id }
+        _macros.value = updated
+        settingsStore.saveMacros(updated)
+    }
+
+    fun openOverlayPermission() = deviceExecutor.openOverlayPermissionSettings()
+    fun openAccessibilityPermission() = deviceExecutor.openAccessibilitySettings()
+    fun openAppDetails() = deviceExecutor.openAppDetailsSettings()
+
+    fun toggleFloatingOverlay() {
+        val app = getApplication<Application>()
+        if (AhonaOverlayService.isRunning.value) {
+            AhonaOverlayService.stop(app)
+            _toastMessage.value = "Floating eye dismissed."
+        } else if (Settings.canDrawOverlays(app)) {
+            AhonaOverlayService.start(app)
+            _toastMessage.value = "Floating crimson eye summoned."
+        } else {
+            val res = deviceExecutor.openOverlayPermissionSettings()
+            _toastMessage.value = "Grant 'Display over other apps' first. ${res.detail}"
+        }
+    }
+
+    fun refreshFiles() {
+        _files.value = workspaceRepo.listFiles()
+    }
+
+    fun openFile(fileName: String) {
+        workspaceRepo.readFile(fileName)
+            .onSuccess { text ->
+                _activeFileName.value = fileName
+                _activeFileContent.value = text
+            }
+            .onFailure {
+                _toastMessage.value = it.localizedMessage ?: "Unable to read file."
+            }
+    }
+
+    fun saveWorkspaceFile(fileName: String, content: String) {
+        workspaceRepo.writeFile(fileName, content)
+            .onSuccess { saved ->
+                refreshFiles()
+                _activeFileName.value = saved.name
+                _activeFileContent.value = content
+                _toastMessage.value = "Saved ${saved.name}"
+            }
+            .onFailure {
+                _toastMessage.value = it.localizedMessage ?: "Could not save file."
+            }
+    }
+
+    fun renameWorkspaceFile(oldName: String, newName: String) {
+        workspaceRepo.renameFile(oldName, newName)
+            .onSuccess { renamed ->
+                refreshFiles()
+                _activeFileName.value = renamed.name
+                _toastMessage.value = "Renamed to ${renamed.name}"
+            }
+            .onFailure {
+                _toastMessage.value = it.localizedMessage ?: "Rename failed."
+            }
+    }
+
+    fun deleteWorkspaceFile(fileName: String) {
+        if (workspaceRepo.deleteFile(fileName)) {
+            if (_activeFileName.value == fileName) {
+                _activeFileName.value = ""
+                _activeFileContent.value = ""
+            }
+            refreshFiles()
+            _toastMessage.value = "Deleted $fileName"
+        }
+    }
+
+    fun generateCode(spec: String, fileName: String, language: String) {
+        if (spec.isBlank()) {
+            _toastMessage.value = "Describe the script or bot to build."
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingCode.value = true
+            _codeOutput.value = ""
+            _status.value = AssistantStatus.THINKING
+            try {
+                val result = aiService.generateCodeStream(
+                    specPrompt = spec,
+                    targetFileName = fileName.ifBlank { "script.py" },
+                    languageHint = language,
+                    onChunk = { accumulated -> _codeOutput.value = accumulated }
+                )
+                _codeOutput.value = result
+                _status.value = AssistantStatus.STANDBY
+                _toastMessage.value = "Generated $fileName"
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Code generation timed out", e)
+                _status.value = AssistantStatus.ERROR
+                _toastMessage.value = "Code generation timed out. Try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Code generation failed", e)
+                _status.value = AssistantStatus.ERROR
+                _toastMessage.value = e.localizedMessage ?: "Code generation failed."
+            } finally {
+                _isGeneratingCode.value = false
+            }
+        }
+    }
+
+    fun updateSettings(newSettings: AhonaSettings) {
+        _settings.value = newSettings
+        settingsStore.save(newSettings)
+    }
+
+    fun testVoice() {
+        val lang = _settings.value.preferredLanguage
+        val line = when (lang) {
+            "bn-BD" -> "হ্যালো! আমি অহনা, তোমার পার্সোনাল এআই কম্প্যানিয়ন। আমি সবসময় তোমার পাশে আছি!"
+            "hi-IN" -> "नमस्ते! मैं अहोना हूँ, तुम्हारी पर्सनल एआई असिस्टेंट। बताओ, आज क्या करना है?"
+            "ja-JP" -> "こんにちは！私はアホナ、あなたのパーソナルAIアシスタントだよ！"
+            else -> "Hi! I'm Ahona, your personal AI companion. Just tap my eye whenever you need me!"
+        }
+        voiceEngine.speak(
+            text = line,
+            languageCode = if (lang == "auto") "en-US" else lang,
+            pitch = _settings.value.voicePitch,
+            rate = _settings.value.voiceRate
+        )
+    }
+
+    fun verifyGitHubConnection() {
+        val token = _settings.value.githubToken
+        viewModelScope.launch {
+            _githubBusy.value = true
+            _githubMessage.value = "Connecting to GitHub…"
+            gitHubClient.getAuthenticatedUser(token)
+                .onSuccess { login ->
+                    _githubUser.value = login
+                    _githubMessage.value = "Connected as @$login"
+                    refreshGitHubRepos()
+                }
+                .onFailure {
+                    _githubMessage.value = it.localizedMessage ?: "GitHub auth failed."
+                }
+            _githubBusy.value = false
+        }
+    }
+
+    fun refreshGitHubRepos() {
+        val token = _settings.value.githubToken
+        viewModelScope.launch {
+            _githubBusy.value = true
+            gitHubClient.listRepos(token)
+                .onSuccess { repos ->
+                    _githubRepos.value = repos
+                    _githubMessage.value = "Loaded ${repos.size} repositories."
+                }
+                .onFailure {
+                    _githubMessage.value = it.localizedMessage ?: "Could not load repositories."
+                }
+            _githubBusy.value = false
+        }
+    }
+
+    fun createGitHubRepo(name: String, description: String, isPrivate: Boolean) {
+        val token = _settings.value.githubToken
+        viewModelScope.launch {
+            _githubBusy.value = true
+            _githubMessage.value = "Creating repository…"
+            gitHubClient.createRepo(token, name, description, isPrivate)
+                .onSuccess { repo ->
+                    _githubMessage.value = "Created ${repo.fullName}"
+                    _githubRepos.value = listOf(repo) + _githubRepos.value
+                }
+                .onFailure {
+                    _githubMessage.value = it.localizedMessage ?: "Create repo failed."
+                }
+            _githubBusy.value = false
+        }
+    }
+
+    fun pushFileToGitHub(repoFullName: String, filePath: String, content: String, commitMsg: String, branch: String) {
+        val token = _settings.value.githubToken
+        viewModelScope.launch {
+            _githubBusy.value = true
+            _githubMessage.value = "Pushing $filePath…"
+            gitHubClient.commitFile(token, repoFullName, filePath, content, commitMsg, branch)
+                .onSuccess { msg ->
+                    _githubMessage.value = msg
+                    _toastMessage.value = "Pushed to $repoFullName"
+                }
+                .onFailure {
+                    _githubMessage.value = it.localizedMessage ?: "Push failed."
+                }
+            _githubBusy.value = false
+        }
+    }
+
+    fun dispatchGitHubWorkflow(repoFullName: String, workflowFile: String, ref: String) {
+        val token = _settings.value.githubToken
+        viewModelScope.launch {
+            _githubBusy.value = true
+            _githubMessage.value = "Dispatching workflow…"
+            gitHubClient.triggerWorkflow(token, repoFullName, workflowFile, ref)
+                .onSuccess { msg -> _githubMessage.value = msg }
+                .onFailure { _githubMessage.value = it.localizedMessage ?: "Workflow dispatch failed." }
+            _githubBusy.value = false
+        }
+    }
+
+    fun verifyTelegramBot() {
+        val token = _settings.value.telegramBotToken
+        viewModelScope.launch {
+            _telegramStatus.value = "Checking bot…"
+            telegramClient.verifyBot(token)
+                .onSuccess { handle -> _telegramStatus.value = "Verified: $handle" }
+                .onFailure { _telegramStatus.value = it.localizedMessage ?: "Verification failed." }
+        }
+    }
+
+    fun clearTranscript() {
+        conversationHistory.clear()
+        viewModelScope.launch {
+            transcriptDao.clearAll()
+            _toastMessage.value = "Transcript cleared."
+        }
+    }
+
+    private suspend fun appendTranscript(
+        isUser: Boolean,
+        text: String,
+        actionTag: String = "",
+        languageCode: String = "en-US"
+    ) {
+        transcriptDao.insert(
+            TranscriptEntity(
+                isUser = isUser,
+                text = text,
+                actionTag = actionTag,
+                languageCode = languageCode,
+                timestampMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private fun recordActionLog(log: DeviceActionLog) {
+        _actionLogs.update { (listOf(log) + it).take(15) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceEngine.release()
+    }
+}

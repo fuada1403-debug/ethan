@@ -1,0 +1,6 @@
+{
+  "name": "Ahona",
+  "description": "Personal AI voice assistant with a crimson Sharingan HUD, multilingual voice, device controls, code builder, and GitHub integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

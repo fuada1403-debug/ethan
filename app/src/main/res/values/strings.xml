@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">Ahona</string>
+    <string name="accessibility_service_label">Ahona Automation Hook</string>
+    <string name="accessibility_service_description">Optional screen-reading and tap-gesture automation for Ahona voice commands and Gaming Assistant Mode when enabled by you.</string>
+    <string name="overlay_channel_name">Ahona Floating Eye</string>
+    <string name="overlay_channel_desc">Keeps the floating red eye companion active over other apps.</string>
+    <string name="overlay_notif_title">Ahona Eye Active</string>
+    <string name="overlay_notif_text">Tap the floating eye to summon or listen.</string>
+    <string name="nav_voice">Voice</string>
+    <string name="nav_control">Control</string>
+    <string name="nav_forge">Forge</string>
+    <string name="status_standby">STANDBY</string>
+    <string name="status_listening">LISTENING…</string>
+    <string name="status_thinking">THINKING…</string>
+    <string name="status_executing">EXECUTING…</string>
+    <string name="status_speaking">SPEAKING…</string>
+    <string name="status_error">ERROR</string>
+    <string name="hint_command">Ask Ahona in any language…</string>
+    <string name="cd_sharingan_eye">Ahona crimson Sharingan eye. Tap to listen or stop.</string>
+    <string name="cd_settings">Open Settings</string>
+    <string name="cd_overlay">Summon floating eye overlay</string>
+    <string name="cd_attach_image">Attach image or screenshot</string>
+    <string name="cd_send_command">Send command</string>
+    <string name="cd_voice_mic">Start or stop voice input</string>
+    <string name="cd_clear_image">Remove attached image</string>
+    <string name="cd_stop_speaking">Stop speaking</string>
+    <string name="cd_copy_code">Copy code</string>
+    <string name="cd_delete_file">Delete file</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_refresh">Refresh</string>
+</resources>
