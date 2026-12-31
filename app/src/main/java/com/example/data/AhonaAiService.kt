@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.model.AhonaActionType
 import com.example.model.AhonaResponse
+import com.example.model.AttachedFile
 import com.example.model.ChatMessage
 import com.example.model.DEFAULT_GEMINI_MODEL
 import kotlinx.coroutines.CancellationException
@@ -37,7 +38,7 @@ class AhonaAiService {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(18, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
@@ -53,11 +54,13 @@ class AhonaAiService {
         - OPEN_CAMERA: target = ""
         - CALL_CONTACT: target = phone number or contact query
         - SEND_SMS: target = phone number, content = message body
-        - WHATSAPP_MSG: target = phone number (or empty), content = message body
-        - TELEGRAM_MSG: target = chat id/username (or empty), content = message body
+        - WHATSAPP_MSG: target = contact name OR phone number, content = exact message body to type and auto-send via AccessibilityService
+        - TELEGRAM_MSG: target = contact name/@username/chat id, content = exact message body to type and auto-send via AccessibilityService
         - CREATE_FILE: fileName = filename with extension, content = complete file contents
         - GENERATE_CODE: fileName = suggested filename, content = brief prompt or code spec
+        - RUN_TERMINAL: target = "shell" or "termux", content = exact shell/python/node/php command to execute
         - GITHUB_PUSH: fileName = filename to push, target = optional owner/repo
+        - BUILD_APK_GITHUB: target = project type ("android_apk" or "python_bot"), fileName = project name, content = user spec
         - GAMING_TAP: target = macro label (e.g. "Primary Fire Tap", "Jump / Dodge", "Skill Burst")
         - READ_SCREEN: target = ""
         - OPEN_SETTINGS: target = ""
@@ -110,7 +113,7 @@ class AhonaAiService {
         history: List<ChatMessage>,
         preferredLanguage: String,
         screenSnapshot: String? = null,
-        attachedImage: Bitmap? = null,
+        attachedFile: AttachedFile? = null,
         onPartialReply: (String) -> Unit = {}
     ): AhonaResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
@@ -126,6 +129,15 @@ class AhonaAiService {
                 append("[Current on-screen text context]\n")
                 append(screenSnapshot.take(1200))
                 append("\n\n")
+            }
+            if (attachedFile != null && !attachedFile.isImage) {
+                append("[Attached File: ${attachedFile.name} (${attachedFile.mimeType}, ${attachedFile.sizeBytes} bytes)]\n")
+                if (!attachedFile.textContent.isNullOrBlank()) {
+                    append(attachedFile.textContent.take(24_000))
+                    append("\n[End Attached File]\n\n")
+                } else {
+                    append("Binary file uploaded to workspace path: ${attachedFile.workspacePath ?: "not cached"}.\n\n")
+                }
             }
             append(userPrompt)
         }
@@ -143,8 +155,8 @@ class AhonaAiService {
         }
 
         val userParts = JSONArray()
-        if (attachedImage != null) {
-            val base64Jpeg = encodeBitmapToBase64(attachedImage)
+        if (attachedFile?.bitmap != null) {
+            val base64Jpeg = encodeBitmapToBase64(attachedFile.bitmap)
             userParts.put(
                 JSONObject().put(
                     "inlineData",
@@ -254,6 +266,85 @@ class AhonaAiService {
         val cleaned = stripMarkdownFence(raw)
         onChunk(cleaned)
         cleaned
+    }
+
+    suspend fun generateProjectBundle(
+        apiKey: String,
+        modelName: String = PRIMARY_MODEL,
+        projectName: String,
+        projectType: String,
+        specPrompt: String
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            throw GeminiApiException(MISSING_API_KEY_MESSAGE)
+        }
+        val prompt = """
+            Generate a minimal, complete, buildable GitHub project bundle for:
+            Project name: $projectName
+            Project type: $projectType (either "android_apk" for a minimal Kotlin Jetpack Compose Android Gradle app or "python_bot" for a Python Telegram/automation bot)
+            Spec: $specPrompt
+
+            Return ONLY a JSON object with a "files" array where each item has:
+            - "path": relative repo file path (e.g. "bot.py", "requirements.txt", "README.md", or "settings.gradle.kts", "build.gradle.kts", "app/build.gradle.kts", "app/src/main/AndroidManifest.xml", "app/src/main/java/com/example/app/MainActivity.kt")
+            - "content": complete file contents.
+            Keep the file count compact (3-6 essential files). Do NOT include .github/workflows/build.yml (the caller adds it).
+        """.trimIndent()
+
+        val schema = JSONObject()
+            .put("type", "OBJECT")
+            .put(
+                "properties",
+                JSONObject().put(
+                    "files",
+                    JSONObject()
+                        .put("type", "ARRAY")
+                        .put(
+                            "items",
+                            JSONObject()
+                                .put("type", "OBJECT")
+                                .put(
+                                    "properties",
+                                    JSONObject()
+                                        .put("path", JSONObject().put("type", "STRING"))
+                                        .put("content", JSONObject().put("type", "STRING"))
+                                )
+                                .put("required", JSONArray(listOf("path", "content")))
+                        )
+                )
+            )
+            .put("required", JSONArray(listOf("files")))
+
+        val payload = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", schema)
+                    .put("maxOutputTokens", 4096)
+                    .put("temperature", 0.3)
+            )
+
+        val raw = callWithFallback(modelName, cleanKey, payload)
+        val arr = JSONObject(raw).optJSONArray("files") ?: JSONArray()
+        val result = linkedMapOf<String, String>()
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            val path = item.optString("path").trim().trimStart('/')
+            val content = item.optString("content")
+            if (path.isNotBlank() && content.isNotBlank()) {
+                result[path] = content
+            }
+        }
+        result
     }
 
     private fun normalizeModel(rawModel: String): String =
@@ -373,19 +464,19 @@ class AhonaAiService {
                 "target",
                 JSONObject()
                     .put("type", "STRING")
-                    .put("description", "App name, query, phone number, repo, or macro label.")
+                    .put("description", "App name, contact name, phone, repo, terminal mode, or macro label.")
             )
             .put(
                 "content",
                 JSONObject()
                     .put("type", "STRING")
-                    .put("description", "Message body, script content, or code prompt if applicable.")
+                    .put("description", "Message body, terminal command, script content, or code spec.")
             )
             .put(
                 "fileName",
                 JSONObject()
                     .put("type", "STRING")
-                    .put("description", "Suggested workspace file name with extension when creating/generating files.")
+                    .put("description", "Suggested file or project name.")
             )
 
         return JSONObject()

@@ -29,8 +29,8 @@ class SettingsStore(context: Context) {
             telegramBotToken = prefs.getString(KEY_TELEGRAM_TOKEN, "").orEmpty(),
             telegramDefaultChatId = prefs.getString(KEY_TELEGRAM_CHAT_ID, "").orEmpty(),
             preferredLanguage = prefs.getString(KEY_LANGUAGE, "auto") ?: "auto",
-            voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 1.18f).coerceIn(0.6f, 1.8f),
-            voiceRate = prefs.getFloat(KEY_VOICE_RATE, 0.96f).coerceIn(0.6f, 1.6f),
+            voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 1.25f).coerceIn(0.6f, 1.8f),
+            voiceRate = prefs.getFloat(KEY_VOICE_RATE, 1.0f).coerceIn(0.6f, 1.6f),
             wakeWordEnabled = prefs.getBoolean(KEY_WAKE_WORD, true),
             speakResponses = prefs.getBoolean(KEY_SPEAK_RESPONSES, true),
             gamingOverlayEnabled = prefs.getBoolean(KEY_GAMING_OVERLAY, false)

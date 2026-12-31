@@ -1,5 +1,7 @@
 package com.example.model
 
+import android.graphics.Bitmap
+
 enum class AssistantStatus(val label: String) {
     STANDBY("STANDBY"),
     LISTENING("LISTENING…"),
@@ -11,6 +13,7 @@ enum class AssistantStatus(val label: String) {
 
 enum class AhonaTab(val title: String) {
     VOICE("Voice"),
+    TERMINAL("Terminal"),
     CONTROL("Control"),
     FORGE("Forge")
 }
@@ -32,7 +35,9 @@ enum class AhonaActionType(val wireName: String) {
     OPEN_CAMERA("OPEN_CAMERA"),
     CREATE_FILE("CREATE_FILE"),
     GENERATE_CODE("GENERATE_CODE"),
+    RUN_TERMINAL("RUN_TERMINAL"),
     GITHUB_PUSH("GITHUB_PUSH"),
+    BUILD_APK_GITHUB("BUILD_APK_GITHUB"),
     GAMING_TAP("GAMING_TAP"),
     READ_SCREEN("READ_SCREEN"),
     OPEN_SETTINGS("OPEN_SETTINGS");
@@ -50,6 +55,38 @@ data class AhonaResponse(
     val target: String = "",
     val content: String = "",
     val fileName: String = ""
+)
+
+data class AttachedFile(
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val textContent: String? = null,
+    val bitmap: Bitmap? = null,
+    val workspacePath: String? = null
+) {
+    val isImage: Boolean get() = bitmap != null
+    val isRunnableScript: Boolean
+        get() = name.substringAfterLast(".", "").lowercase() in setOf("py", "js", "mjs", "sh", "php")
+}
+
+enum class TerminalMode(val label: String) {
+    SHELL("Android Shell"),
+    TERMUX("Termux Runner")
+}
+
+enum class TerminalLineKind {
+    COMMAND,
+    STDOUT,
+    STDERR,
+    SYSTEM
+}
+
+data class TerminalLine(
+    val id: Long = System.nanoTime(),
+    val text: String,
+    val kind: TerminalLineKind = TerminalLineKind.STDOUT,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 data class TranscriptEntry(
@@ -91,8 +128,8 @@ data class AhonaSettings(
     val telegramBotToken: String = "",
     val telegramDefaultChatId: String = "",
     val preferredLanguage: String = "auto",
-    val voicePitch: Float = 1.18f,
-    val voiceRate: Float = 0.96f,
+    val voicePitch: Float = 1.25f,
+    val voiceRate: Float = 1.0f,
     val wakeWordEnabled: Boolean = true,
     val speakResponses: Boolean = true,
     val gamingOverlayEnabled: Boolean = false
@@ -105,6 +142,25 @@ data class GitHubRepoInfo(
     val defaultBranch: String,
     val isPrivate: Boolean,
     val description: String
+)
+
+data class GitHubArtifact(
+    val id: Long,
+    val name: String,
+    val sizeInBytes: Long,
+    val downloadUrl: String,
+    val expired: Boolean
+)
+
+data class GitHubWorkflowRun(
+    val id: Long,
+    val name: String,
+    val status: String,
+    val conclusion: String,
+    val htmlUrl: String,
+    val headBranch: String,
+    val createdAt: String,
+    val artifacts: List<GitHubArtifact> = emptyList()
 )
 
 data class DeviceActionLog(

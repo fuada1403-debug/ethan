@@ -149,10 +149,39 @@ class DeviceActionExecutor(private val context: Context) {
         return safeStart(intent, "SMS Draft", "Prepared SMS${if (cleaned.isNotBlank()) " to $cleaned" else ""}.")
     }
 
-    fun openWhatsAppMessage(number: String, body: String): ActionExecutionResult {
-        val digits = number.filter { it.isDigit() }
-        val encodedText = URLEncoder.encode(body, "UTF-8")
-        val url = if (digits.isNotBlank()) {
+    fun openWhatsAppMessage(target: String, body: String): ActionExecutionResult {
+        val cleanTarget = target.trim()
+        val cleanBody = body.trim()
+        val digits = cleanTarget.filter { it.isDigit() }
+        val looksLikePhone = digits.length >= 6 && cleanTarget.all { it.isDigit() || it in "+- ()" }
+        val accessibility = com.example.service.AhonaAccessibilityService.getActive()
+
+        if (accessibility != null && cleanBody.isNotBlank()) {
+            accessibility.queueAutoMessage(
+                appLabel = "WhatsApp",
+                targetPackages = setOf("com.whatsapp", "com.whatsapp.w4b"),
+                contactName = if (looksLikePhone) "" else cleanTarget,
+                messageText = cleanBody
+            )
+        }
+
+        if (cleanTarget.isNotBlank() && !looksLikePhone) {
+            val launched = launchAppByName("whatsapp")
+            if (launched.success) {
+                return ActionExecutionResult(
+                    true,
+                    "WhatsApp Auto-Send",
+                    if (accessibility != null) {
+                        "Auto-messaging '$cleanTarget' on WhatsApp…"
+                    } else {
+                        "Opened WhatsApp. Enable Ahona Accessibility Hook to auto-type & send."
+                    }
+                )
+            }
+        }
+
+        val encodedText = URLEncoder.encode(cleanBody, "UTF-8")
+        val url = if (looksLikePhone) {
             "https://api.whatsapp.com/send?phone=$digits&text=$encodedText"
         } else {
             "https://api.whatsapp.com/send?text=$encodedText"
@@ -160,7 +189,12 @@ class DeviceActionExecutor(private val context: Context) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             setPackage("com.whatsapp")
         }
-        val firstTry = safeStart(intent, "WhatsApp", "Opening WhatsApp chat draft.")
+        val firstTry = safeStart(
+            intent,
+            "WhatsApp",
+            if (accessibility != null && cleanBody.isNotBlank()) "Opening WhatsApp to auto-send message…"
+            else "Opening WhatsApp chat draft."
+        )
         if (firstTry.success) return firstTry
         return safeStart(
             Intent(Intent.ACTION_VIEW, Uri.parse(url)),
@@ -169,14 +203,52 @@ class DeviceActionExecutor(private val context: Context) {
         )
     }
 
-    fun openTelegramMessage(body: String): ActionExecutionResult {
-        val encodedText = URLEncoder.encode(body, "UTF-8")
+    fun openTelegramMessage(body: String, target: String = ""): ActionExecutionResult {
+        val cleanTarget = target.trim().removePrefix("@")
+        val cleanBody = body.trim()
+        val accessibility = com.example.service.AhonaAccessibilityService.getActive()
+
+        if (accessibility != null && cleanBody.isNotBlank()) {
+            accessibility.queueAutoMessage(
+                appLabel = "Telegram",
+                targetPackages = setOf("org.telegram.messenger", "org.telegram.plus"),
+                contactName = cleanTarget,
+                messageText = cleanBody
+            )
+        }
+
+        if (cleanTarget.isNotBlank()) {
+            val directIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://t.me/$cleanTarget")
+            ).apply {
+                setPackage("org.telegram.messenger")
+            }
+            val directTry = safeStart(
+                directIntent,
+                "Telegram Auto-Send",
+                if (accessibility != null) "Auto-messaging @$cleanTarget on Telegram…"
+                else "Opened chat with @$cleanTarget."
+            )
+            if (directTry.success) return directTry
+            val launchTry = launchAppByName("telegram")
+            if (launchTry.success) {
+                return ActionExecutionResult(
+                    true,
+                    "Telegram Auto-Send",
+                    if (accessibility != null) "Searching '$cleanTarget' on Telegram to send…"
+                    else "Opened Telegram. Enable Accessibility Hook to auto-type & send."
+                )
+            }
+        }
+
+        val encodedText = URLEncoder.encode(cleanBody, "UTF-8")
         val tgIntent = Intent(Intent.ACTION_VIEW, Uri.parse("tg://msg?text=$encodedText"))
         val firstTry = safeStart(tgIntent, "Telegram", "Opened Telegram message composer.")
         if (firstTry.success) return firstTry
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, body)
+            putExtra(Intent.EXTRA_TEXT, cleanBody)
             setPackage("org.telegram.messenger")
         }
         val secondTry = safeStart(shareIntent, "Telegram", "Shared draft to Telegram.")

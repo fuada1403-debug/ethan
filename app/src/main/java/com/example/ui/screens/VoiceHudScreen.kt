@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -35,11 +37,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
@@ -57,7 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -69,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AssistantStatus
+import com.example.model.AttachedFile
 import com.example.model.TranscriptEntry
 import com.example.ui.components.SharinganEyeCanvas
 import com.example.ui.theme.CrimsonBorder
@@ -83,13 +87,21 @@ import com.example.ui.theme.RoseDim
 import com.example.ui.theme.RoseMuted
 import com.example.ui.theme.RoseText
 import com.example.ui.theme.VoidBlack
+import java.io.File
 
 private val QuickPrompts = listOf(
     "Telegram খোলো",
     "YouTube-এ গান চালাও",
-    "Camera খোলো",
-    "Build a Telegram bot in Python",
-    "Open WhatsApp"
+    "WhatsApp-এ মেসেজ পাঠাও",
+    "Build a Python Telegram bot APK",
+    "Open Terminal and run ls -la"
+)
+
+private val TextExtensions = setOf(
+    "py", "kt", "kts", "java", "js", "mjs", "ts", "tsx", "jsx",
+    "html", "htm", "css", "scss", "json", "xml", "yml", "yaml",
+    "toml", "md", "txt", "sh", "php", "sql", "csv", "ini", "cfg",
+    "properties", "gradle", "env", "c", "cpp", "h", "rs", "go"
 )
 
 @Composable
@@ -104,37 +116,22 @@ fun VoiceHudScreen(
     isOverlayRunning: Boolean,
     onEyeClick: () -> Unit,
     onStopSpeaking: () -> Unit,
-    onSubmitCommand: (String, Bitmap?) -> Unit,
+    onSubmitCommand: (String, AttachedFile?) -> Unit,
+    onRunFileInTerminal: (AttachedFile) -> Unit,
     onOpenSettings: () -> Unit,
     onToggleOverlay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
-    var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var attachedFile by remember { mutableStateOf<AttachedFile?>(null) }
     val listState = rememberLazyListState()
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val raw = BitmapFactory.decodeStream(stream)
-                    if (raw != null) {
-                        val maxDim = 1024
-                        val scale = minOf(maxDim.toFloat() / raw.width, maxDim.toFloat() / raw.height, 1f)
-                        attachedBitmap = if (scale < 1f) {
-                            Bitmap.createScaledBitmap(
-                                raw,
-                                (raw.width * scale).toInt(),
-                                (raw.height * scale).toInt(),
-                                true
-                            )
-                        } else raw
-                    }
-                }
-            }
+            attachedFile = readAttachedFile(context, uri)
         }
     }
 
@@ -382,35 +379,95 @@ fun VoiceHudScreen(
                         }
                     }
 
-                    // Attached image preview
-                    AnimatedVisibility(visible = attachedBitmap != null) {
-                        attachedBitmap?.let { bmp ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                    // Attached file / image preview chip
+                    AnimatedVisibility(visible = attachedFile != null) {
+                        attachedFile?.let { file ->
+                            Surface(
+                                color = ObsidianElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, CrimsonBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp)
                             ) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Attached image",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                )
-                                Text(
-                                    text = "Image attached for vision analysis",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RoseMuted,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { attachedBitmap = null }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = stringResource(R.string.cd_clear_image),
-                                        tint = RoseMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    if (file.bitmap != null) {
+                                        Image(
+                                            bitmap = file.bitmap.asImageBitmap(),
+                                            contentDescription = file.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Description,
+                                            contentDescription = null,
+                                            tint = CrimsonNeon,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = file.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = RoseText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = formatFileSize(file.sizeBytes) +
+                                                if (file.isImage) " · Vision"
+                                                else if (file.textContent != null) " · Code/Text"
+                                                else " · Binary",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RoseMuted
+                                        )
+                                    }
+                                    if (file.isRunnableScript) {
+                                        Surface(
+                                            color = CrimsonDark,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, CrimsonNeon),
+                                            modifier = Modifier
+                                                .testTag("run_attached_file_button")
+                                                .clickable {
+                                                    onRunFileInTerminal(file)
+                                                    attachedFile = null
+                                                }
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Run in Terminal",
+                                                    tint = CrimsonGlow,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(2.dp))
+                                                Text(
+                                                    text = "Run",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = CrimsonGlow
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(onClick = { attachedFile = null }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.cd_clear_file),
+                                            tint = RoseMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -429,17 +486,13 @@ fun VoiceHudScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                modifier = Modifier.testTag("attach_image_button")
+                                onClick = { filePicker.launch(arrayOf("*/*")) },
+                                modifier = Modifier.testTag("attach_file_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AddPhotoAlternate,
-                                    contentDescription = stringResource(R.string.cd_attach_image),
-                                    tint = RoseMuted,
+                                    imageVector = Icons.Rounded.AttachFile,
+                                    contentDescription = stringResource(R.string.cd_attach_file),
+                                    tint = if (attachedFile != null) CrimsonNeon else RoseMuted,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -468,10 +521,10 @@ fun VoiceHudScreen(
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(
                                         onSend = {
-                                            if (!isBusy && (inputText.isNotBlank() || attachedBitmap != null)) {
-                                                onSubmitCommand(inputText, attachedBitmap)
+                                            if (!isBusy && (inputText.isNotBlank() || attachedFile != null)) {
+                                                onSubmitCommand(inputText, attachedFile)
                                                 inputText = ""
-                                                attachedBitmap = null
+                                                attachedFile = null
                                             }
                                         }
                                     ),
@@ -496,10 +549,10 @@ fun VoiceHudScreen(
                             IconButton(
                                 enabled = !isBusy,
                                 onClick = {
-                                    if (inputText.isNotBlank() || attachedBitmap != null) {
-                                        onSubmitCommand(inputText, attachedBitmap)
+                                    if (inputText.isNotBlank() || attachedFile != null) {
+                                        onSubmitCommand(inputText, attachedFile)
                                         inputText = ""
-                                        attachedBitmap = null
+                                        attachedFile = null
                                     }
                                 },
                                 modifier = Modifier.testTag("send_command_button")
@@ -525,6 +578,81 @@ fun VoiceHudScreen(
             }
         }
     }
+}
+
+private fun readAttachedFile(context: Context, uri: Uri): AttachedFile? {
+    val resolver = context.contentResolver
+    val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+    var displayName = "attached_file"
+    var sizeBytes = 0L
+
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+        ?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) cursor.getString(nameIdx)?.let { displayName = it }
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+            }
+        }
+
+    val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "uploaded_file" }
+    val ext = safeName.substringAfterLast(".", "").lowercase()
+
+    // Image branch -> scaled Bitmap for Gemini vision
+    if (mimeType.startsWith("image/") || ext in setOf("png", "jpg", "jpeg", "webp")) {
+        val bmp = runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                val raw = BitmapFactory.decodeStream(stream) ?: return@use null
+                val maxDim = 1024
+                val scale = minOf(maxDim.toFloat() / raw.width, maxDim.toFloat() / raw.height, 1f)
+                if (scale < 1f) {
+                    Bitmap.createScaledBitmap(raw, (raw.width * scale).toInt(), (raw.height * scale).toInt(), true)
+                } else raw
+            }
+        }.getOrNull()
+        if (bmp != null) {
+            return AttachedFile(name = safeName, mimeType = mimeType, sizeBytes = sizeBytes, bitmap = bmp)
+        }
+    }
+
+    val workDir = File(context.filesDir, "ahona_workspace").apply { if (!exists()) mkdirs() }
+    val targetFile = File(workDir, safeName)
+    val isText = mimeType.startsWith("text/") || ext in TextExtensions || mimeType.contains("json") || mimeType.contains("xml")
+
+    return runCatching {
+        resolver.openInputStream(uri)?.use { input ->
+            val maxCacheBytes = 512_000
+            val buffer = ByteArray(8192)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            while (total < maxCacheBytes) {
+                val read = input.read(buffer, 0, minOf(buffer.size, maxCacheBytes - total))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                total += read
+            }
+            val bytes = out.toByteArray()
+            if (sizeBytes <= 0L) sizeBytes = bytes.size.toLong()
+            targetFile.writeBytes(bytes)
+            val textContent = if (isText) {
+                bytes.toString(Charsets.UTF_8).take(40_000)
+            } else null
+            AttachedFile(
+                name = safeName,
+                mimeType = mimeType,
+                sizeBytes = sizeBytes,
+                textContent = textContent,
+                workspacePath = targetFile.absolutePath
+            )
+        }
+    }.getOrNull()
+}
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+    bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024f)
+    else -> "$bytes B"
 }
 
 @Composable

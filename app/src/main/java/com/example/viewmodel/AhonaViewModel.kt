@@ -1,7 +1,6 @@
 package com.example.viewmodel
 
 import android.app.Application
-import android.graphics.Bitmap
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -20,15 +19,21 @@ import com.example.model.AhonaActionType
 import com.example.model.AhonaSettings
 import com.example.model.AhonaTab
 import com.example.model.AssistantStatus
+import com.example.model.AttachedFile
 import com.example.model.ChatMessage
+import com.example.model.DEFAULT_GEMINI_MODEL
 import com.example.model.DeviceActionLog
 import com.example.model.ForgeSection
 import com.example.model.GamingMacro
 import com.example.model.GitHubRepoInfo
+import com.example.model.GitHubWorkflowRun
+import com.example.model.TerminalLine
+import com.example.model.TerminalMode
 import com.example.model.TranscriptEntry
 import com.example.model.WorkspaceFile
 import com.example.service.AhonaAccessibilityService
 import com.example.service.AhonaOverlayService
+import com.example.terminal.TerminalEngine
 import com.example.voice.AhonaVoiceEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -51,6 +56,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
     private val gitHubClient = GitHubClient()
     private val telegramClient = TelegramClient()
     private val deviceExecutor = DeviceActionExecutor(application)
+    private val terminalEngine = TerminalEngine(application)
     private val transcriptDao = AhonaDatabase.getInstance(application).transcriptDao()
 
     private val conversationHistory = mutableListOf<ChatMessage>()
@@ -88,9 +94,22 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
 
     val voiceAmplitude: StateFlow<Float> = voiceEngine.amplitude
     val livePartialSpeech: StateFlow<String> = voiceEngine.partialText
+    val isBanglaVoiceMissing: StateFlow<Boolean> = voiceEngine.isBanglaVoiceMissing
+    val ttsStatusMessage: StateFlow<String> = voiceEngine.ttsStatusMessage
     val isOverlayRunning: StateFlow<Boolean> = AhonaOverlayService.isRunning
     val isAccessibilityConnected: StateFlow<Boolean> = AhonaAccessibilityService.isConnected
     val activeScreenPackage: StateFlow<String> = AhonaAccessibilityService.activePackage
+    val autoMessageStatus: StateFlow<String> = AhonaAccessibilityService.autoMessageStatus
+
+    val terminalLines: StateFlow<List<TerminalLine>> = terminalEngine.lines
+    val terminalRunning: StateFlow<Boolean> = terminalEngine.isRunning
+    val terminalExitCode: StateFlow<Int?> = terminalEngine.lastExitCode
+    val isTermuxInstalled: Boolean get() = terminalEngine.isTermuxInstalled()
+
+    private val _terminalMode = MutableStateFlow(
+        if (terminalEngine.isTermuxInstalled()) TerminalMode.TERMUX else TerminalMode.SHELL
+    )
+    val terminalMode: StateFlow<TerminalMode> = _terminalMode.asStateFlow()
 
     private val _selectedTab = MutableStateFlow(AhonaTab.VOICE)
     val selectedTab: StateFlow<AhonaTab> = _selectedTab.asStateFlow()
@@ -144,6 +163,9 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _githubRepos = MutableStateFlow<List<GitHubRepoInfo>>(emptyList())
     val githubRepos: StateFlow<List<GitHubRepoInfo>> = _githubRepos.asStateFlow()
+
+    private val _githubWorkflowRuns = MutableStateFlow<List<GitHubWorkflowRun>>(emptyList())
+    val githubWorkflowRuns: StateFlow<List<GitHubWorkflowRun>> = _githubWorkflowRuns.asStateFlow()
 
     private val _githubBusy = MutableStateFlow(false)
     val githubBusy: StateFlow<Boolean> = _githubBusy.asStateFlow()
@@ -226,24 +248,34 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             .replace(Regex("^(hey|hi|ok|ওহে|হেই)\\s+(ahona|অহনা)[,.\\s]*", RegexOption.IGNORE_CASE), "")
             .trim()
             .ifBlank { cleaned }
-        submitCommand(wakeStripped, attachedImage = null)
+        submitCommand(wakeStripped, attachedFile = null)
     }
 
-    fun submitCommand(rawText: String, attachedImage: Bitmap?) {
+    fun submitCommand(rawText: String, attachedFile: AttachedFile?) {
         val prompt = rawText.trim()
-        if (prompt.isBlank() && attachedImage == null) return
+        if (prompt.isBlank() && attachedFile == null) return
         if (_status.value == AssistantStatus.THINKING || _status.value == AssistantStatus.EXECUTING) {
             return
         }
-        val displayPrompt = prompt.ifBlank { "Inspect this image for me." }
+        val displayPrompt = when {
+            prompt.isNotBlank() -> prompt
+            attachedFile?.isImage == true -> "Inspect this image for me."
+            attachedFile != null -> "Analyze attached file: ${attachedFile.name}"
+            else -> ""
+        }
         val apiKey = _settings.value.geminiApiKey.trim()
+        val tag = when {
+            attachedFile?.isImage == true -> "VISION"
+            attachedFile != null -> "FILE"
+            else -> ""
+        }
 
         if (apiKey.isBlank()) {
             _status.value = AssistantStatus.STANDBY
             _statusNote.value = MISSING_API_KEY_MESSAGE
             _toastMessage.value = MISSING_API_KEY_MESSAGE
             viewModelScope.launch {
-                appendTranscript(isUser = true, text = displayPrompt, actionTag = if (attachedImage != null) "VISION" else "")
+                appendTranscript(isUser = true, text = displayPrompt, actionTag = tag)
                 appendTranscript(isUser = false, text = MISSING_API_KEY_MESSAGE, actionTag = "SETUP")
             }
             return
@@ -253,7 +285,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             _status.value = AssistantStatus.THINKING
             _statusNote.value = "Channeling Gemini neural link…"
             _streamingReply.value = ""
-            appendTranscript(isUser = true, text = displayPrompt, actionTag = if (attachedImage != null) "VISION" else "")
+            appendTranscript(isUser = true, text = displayPrompt, actionTag = tag)
 
             try {
                 val screenText = AhonaAccessibilityService.getActive()?.captureScreenText(1200)
@@ -264,7 +296,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
                     history = conversationHistory.toList().takeLast(12),
                     preferredLanguage = _settings.value.preferredLanguage,
                     screenSnapshot = screenText,
-                    attachedImage = attachedImage,
+                    attachedFile = attachedFile,
                     onPartialReply = { partial ->
                         _streamingReply.value = partial
                     }
@@ -366,7 +398,8 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             AhonaActionType.TELEGRAM_MSG -> {
                 val botToken = _settings.value.telegramBotToken
                 val chatId = target.ifBlank { _settings.value.telegramDefaultChatId }
-                if (botToken.isNotBlank() && chatId.isNotBlank() && content.isNotBlank()) {
+                val looksNumericChatId = chatId.matches(Regex("-?\\d{5,}"))
+                if (botToken.isNotBlank() && looksNumericChatId && content.isNotBlank()) {
                     val sent = telegramClient.sendMessage(botToken, chatId, content)
                     DeviceActionLog(
                         title = "Telegram Bot",
@@ -374,7 +407,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
                         success = sent.isSuccess
                     )
                 } else {
-                    val res = deviceExecutor.openTelegramMessage(content)
+                    val res = deviceExecutor.openTelegramMessage(content, target)
                     DeviceActionLog(title = res.title, detail = res.detail, success = res.success)
                 }
             }
@@ -402,10 +435,40 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
                 generateCode(spec = content.ifBlank { target }, fileName = safeName, language = safeName.substringAfterLast(".", "python"))
                 DeviceActionLog(title = "Code Builder", detail = "Generating $safeName", success = true)
             }
+            AhonaActionType.RUN_TERMINAL -> {
+                val mode = if (target.equals("termux", ignoreCase = true)) TerminalMode.TERMUX else TerminalMode.SHELL
+                _selectedTab.value = AhonaTab.TERMINAL
+                _terminalMode.value = mode
+                val cmd = content.ifBlank { target }
+                if (cmd.isNotBlank()) {
+                    runTerminalCommand(cmd, mode)
+                }
+                DeviceActionLog(title = "Terminal (${mode.label})", detail = cmd.ifBlank { "Opened terminal" }, success = true)
+            }
             AhonaActionType.GITHUB_PUSH -> {
                 _selectedTab.value = AhonaTab.FORGE
                 _forgeSection.value = ForgeSection.GITHUB
                 DeviceActionLog(title = "GitHub Push", detail = "Opened GitHub panel for ${fileName.ifBlank { target }}", success = true)
+            }
+            AhonaActionType.BUILD_APK_GITHUB -> {
+                _selectedTab.value = AhonaTab.FORGE
+                _forgeSection.value = ForgeSection.GITHUB
+                val firstRepo = _githubRepos.value.firstOrNull()
+                if (firstRepo != null && _settings.value.githubToken.isNotBlank()) {
+                    autoBuildAndPushGitHubProject(
+                        repoFullName = firstRepo.fullName,
+                        branch = firstRepo.defaultBranch,
+                        projectName = fileName.ifBlank { "AhonaBuild" },
+                        projectType = target.ifBlank { "android_apk" },
+                        spec = content.ifBlank { "Generated via Ahona voice command" }
+                    )
+                }
+                DeviceActionLog(
+                    title = "GitHub Auto-Build",
+                    detail = if (firstRepo != null) "Building ${fileName.ifBlank { "project" }} on ${firstRepo.fullName}"
+                    else "Opened GitHub Auto-Builder. Select or connect a repo first.",
+                    success = firstRepo != null
+                )
             }
             AhonaActionType.GAMING_TAP -> {
                 val macro = _macros.value.firstOrNull {
@@ -726,13 +789,154 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openTtsSettings() {
+        val opened = voiceEngine.openTtsSettings()
+        if (!opened) {
+            _toastMessage.value = "Could not open Android TTS Settings automatically."
+        }
+    }
+
+    fun selectTerminalMode(mode: TerminalMode) {
+        _terminalMode.value = mode
+    }
+
+    fun runTerminalCommand(command: String, mode: TerminalMode = _terminalMode.value) {
+        if (command.isBlank()) return
+        if (mode == TerminalMode.TERMUX) {
+            terminalEngine.runViaTermux(command)
+        } else {
+            viewModelScope.launch {
+                terminalEngine.runShellCommand(command)
+            }
+        }
+    }
+
+    fun stopTerminalProcess() {
+        terminalEngine.stopActive()
+    }
+
+    fun clearTerminal() {
+        terminalEngine.clear()
+    }
+
+    fun runAttachedFileInTerminal(file: AttachedFile) {
+        val (mode, cmd) = terminalEngine.buildRunCommandForFile(file.name, file.workspacePath)
+        _terminalMode.value = mode
+        _selectedTab.value = AhonaTab.TERMINAL
+        runTerminalCommand(cmd, mode)
+    }
+
+    fun refreshWorkflowRuns(repoFullName: String) {
+        val token = _settings.value.githubToken
+        if (token.isBlank() || !repoFullName.contains("/")) return
+        viewModelScope.launch {
+            _githubBusy.value = true
+            gitHubClient.listWorkflowRuns(token, repoFullName)
+                .onSuccess { runs ->
+                    _githubWorkflowRuns.value = runs
+                    _githubMessage.value = "Loaded ${runs.size} Actions run(s)."
+                }
+                .onFailure {
+                    _githubMessage.value = it.localizedMessage ?: "Failed to load workflow runs."
+                }
+            _githubBusy.value = false
+        }
+    }
+
+    fun autoBuildAndPushGitHubProject(
+        repoFullName: String,
+        branch: String,
+        projectName: String,
+        projectType: String,
+        spec: String
+    ) {
+        val token = _settings.value.githubToken
+        val apiKey = _settings.value.geminiApiKey.trim()
+        if (token.isBlank()) {
+            _toastMessage.value = "Add a GitHub Personal Access Token in Settings first."
+            return
+        }
+        if (!repoFullName.contains("/")) {
+            _toastMessage.value = "Select or enter a target GitHub repo (owner/repo)."
+            return
+        }
+
+        viewModelScope.launch {
+            _githubBusy.value = true
+            try {
+                val bundle = linkedMapOf<String, String>()
+                if (apiKey.isNotBlank()) {
+                    _githubMessage.value = "Generating $projectName files with Gemini…"
+                    runCatching {
+                        aiService.generateProjectBundle(
+                            apiKey = apiKey,
+                            modelName = _settings.value.geminiModel,
+                            projectName = projectName,
+                            projectType = projectType,
+                            specPrompt = spec
+                        )
+                    }.onSuccess { generated ->
+                        bundle.putAll(generated)
+                    }
+                }
+
+                // Always guarantee .github/workflows/build.yml plus a minimal starter file if Gemini failed/key missing
+                val cleanType = projectType.lowercase()
+                if (cleanType.contains("python") || cleanType.contains("bot")) {
+                    if (bundle.isEmpty()) {
+                        bundle["bot.py"] = """
+                            import os
+                            print("Starting $projectName bot…")
+                            # Generated by AHONA
+                        """.trimIndent() + "\n"
+                        bundle["requirements.txt"] = "python-telegram-bot>=21.0\n"
+                    }
+                    bundle[".github/workflows/build.yml"] = gitHubClient.defaultPythonBotWorkflowYaml(projectName)
+                } else {
+                    if (bundle.isEmpty()) {
+                        bundle["README.md"] = "# $projectName\n\n$spec\n\nAuto-configured with `.github/workflows/build.yml` by AHONA.\n"
+                    }
+                    bundle[".github/workflows/build.yml"] = gitHubClient.defaultAndroidApkWorkflowYaml(projectName)
+                }
+
+                val pushRes = gitHubClient.commitFiles(
+                    token = token,
+                    ownerAndRepo = repoFullName,
+                    files = bundle,
+                    commitMessagePrefix = "feat($projectName)",
+                    branch = branch.ifBlank { "main" },
+                    onProgress = { progress -> _githubMessage.value = progress }
+                )
+
+                pushRes.onSuccess { count ->
+                    _githubMessage.value = "Pushed $count files + build.yml! Refreshing Actions status…"
+                    _toastMessage.value = "Triggered GitHub build for $projectName!"
+                    kotlinx.coroutines.delay(1800L)
+                    gitHubClient.listWorkflowRuns(token, repoFullName).onSuccess { runs ->
+                        _githubWorkflowRuns.value = runs
+                    }
+                }.onFailure { err ->
+                    _githubMessage.value = err.localizedMessage ?: "Auto-build push failed."
+                }
+            } finally {
+                _githubBusy.value = false
+            }
+        }
+    }
+
     fun dispatchGitHubWorkflow(repoFullName: String, workflowFile: String, ref: String) {
         val token = _settings.value.githubToken
         viewModelScope.launch {
             _githubBusy.value = true
             _githubMessage.value = "Dispatching workflow…"
             gitHubClient.triggerWorkflow(token, repoFullName, workflowFile, ref)
-                .onSuccess { msg -> _githubMessage.value = msg }
+                .onSuccess { msg ->
+                    _githubMessage.value = msg
+                    kotlinx.coroutines.delay(1500L)
+                    gitHubClient.listWorkflowRuns(token, repoFullName).onSuccess { runs ->
+                        _githubWorkflowRuns.value = runs
+                    }
+                }
                 .onFailure { _githubMessage.value = it.localizedMessage ?: "Workflow dispatch failed." }
             _githubBusy.value = false
         }

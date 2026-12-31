@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,9 +51,9 @@ import com.example.service.AhonaOverlayService
 import com.example.ui.components.SettingsDrawerSheet
 import com.example.ui.screens.ControlHubScreen
 import com.example.ui.screens.ForgeLabScreen
+import com.example.ui.screens.TerminalScreen
 import com.example.ui.screens.VoiceHudScreen
 import com.example.ui.theme.AhonaTheme
-import com.example.ui.theme.CrimsonBorder
 import com.example.ui.theme.CrimsonDark
 import com.example.ui.theme.CrimsonGlow
 import com.example.ui.theme.CrimsonNeon
@@ -89,6 +91,8 @@ class MainActivity : ComponentActivity() {
                 val statusNote by viewModel.statusNote.collectAsStateWithLifecycle()
                 val amplitude by viewModel.voiceAmplitude.collectAsStateWithLifecycle()
                 val partialSpeech by viewModel.livePartialSpeech.collectAsStateWithLifecycle()
+                val isBanglaVoiceMissing by viewModel.isBanglaVoiceMissing.collectAsStateWithLifecycle()
+                val ttsStatusMessage by viewModel.ttsStatusMessage.collectAsStateWithLifecycle()
                 val streamingReply by viewModel.streamingReply.collectAsStateWithLifecycle()
                 val transcript by viewModel.transcript.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -96,6 +100,11 @@ class MainActivity : ComponentActivity() {
                 val isOverlayRunning by viewModel.isOverlayRunning.collectAsStateWithLifecycle()
                 val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
                 val activeScreenPackage by viewModel.activeScreenPackage.collectAsStateWithLifecycle()
+                val autoMessageStatus by viewModel.autoMessageStatus.collectAsStateWithLifecycle()
+                val terminalLines by viewModel.terminalLines.collectAsStateWithLifecycle()
+                val terminalRunning by viewModel.terminalRunning.collectAsStateWithLifecycle()
+                val terminalExitCode by viewModel.terminalExitCode.collectAsStateWithLifecycle()
+                val terminalMode by viewModel.terminalMode.collectAsStateWithLifecycle()
                 val files by viewModel.files.collectAsStateWithLifecycle()
                 val activeFileName by viewModel.activeFileName.collectAsStateWithLifecycle()
                 val activeFileContent by viewModel.activeFileContent.collectAsStateWithLifecycle()
@@ -103,6 +112,7 @@ class MainActivity : ComponentActivity() {
                 val isGeneratingCode by viewModel.isGeneratingCode.collectAsStateWithLifecycle()
                 val githubUser by viewModel.githubUser.collectAsStateWithLifecycle()
                 val githubRepos by viewModel.githubRepos.collectAsStateWithLifecycle()
+                val githubWorkflowRuns by viewModel.githubWorkflowRuns.collectAsStateWithLifecycle()
                 val githubBusy by viewModel.githubBusy.collectAsStateWithLifecycle()
                 val githubMessage by viewModel.githubMessage.collectAsStateWithLifecycle()
                 val geminiStatus by viewModel.geminiStatus.collectAsStateWithLifecycle()
@@ -159,6 +169,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(autoMessageStatus) {
+                    if (autoMessageStatus.isNotBlank()) {
+                        snackbarHostState.showSnackbar(autoMessageStatus)
+                    }
+                }
+
                 BackHandler(enabled = settingsOpen || selectedTab != AhonaTab.VOICE) {
                     when {
                         settingsOpen -> viewModel.setSettingsOpen(false)
@@ -188,6 +204,7 @@ class MainActivity : ComponentActivity() {
                                 val selected = tab == selectedTab
                                 val icon = when (tab) {
                                     AhonaTab.VOICE -> if (selected) Icons.Rounded.Mic else Icons.Outlined.Mic
+                                    AhonaTab.TERMINAL -> if (selected) Icons.Rounded.Terminal else Icons.Outlined.Terminal
                                     AhonaTab.CONTROL -> if (selected) Icons.Rounded.Tune else Icons.Outlined.Tune
                                     AhonaTab.FORGE -> if (selected) Icons.Rounded.Code else Icons.Outlined.Code
                                 }
@@ -232,8 +249,22 @@ class MainActivity : ComponentActivity() {
                                 onEyeClick = handleMicTrigger,
                                 onStopSpeaking = viewModel::stopSpeaking,
                                 onSubmitCommand = viewModel::submitCommand,
+                                onRunFileInTerminal = viewModel::runAttachedFileInTerminal,
                                 onOpenSettings = { viewModel.setSettingsOpen(true) },
                                 onToggleOverlay = viewModel::toggleFloatingOverlay
+                            )
+                            AhonaTab.TERMINAL -> TerminalScreen(
+                                lines = terminalLines,
+                                isRunning = terminalRunning,
+                                lastExitCode = terminalExitCode,
+                                isTermuxInstalled = viewModel.isTermuxInstalled,
+                                selectedMode = terminalMode,
+                                onSelectMode = viewModel::selectTerminalMode,
+                                onRunCommand = viewModel::runTerminalCommand,
+                                onStopProcess = viewModel::stopTerminalProcess,
+                                onClearTerminal = viewModel::clearTerminal,
+                                onVoiceTrigger = handleMicTrigger,
+                                onOpenSettings = { viewModel.setSettingsOpen(true) }
                             )
                             AhonaTab.CONTROL -> ControlHubScreen(
                                 isOverlayRunning = isOverlayRunning,
@@ -274,6 +305,7 @@ class MainActivity : ComponentActivity() {
                                 isGeneratingCode = isGeneratingCode,
                                 githubUser = githubUser,
                                 githubRepos = githubRepos,
+                                githubWorkflowRuns = githubWorkflowRuns,
                                 githubBusy = githubBusy,
                                 githubMessage = githubMessage,
                                 hasGithubToken = settings.githubToken.isNotBlank(),
@@ -287,6 +319,8 @@ class MainActivity : ComponentActivity() {
                                 onCreateRepo = viewModel::createGitHubRepo,
                                 onPushFileToGitHub = viewModel::pushFileToGitHub,
                                 onDispatchWorkflow = viewModel::dispatchGitHubWorkflow,
+                                onRefreshWorkflowRuns = viewModel::refreshWorkflowRuns,
+                                onAutoBuildProject = viewModel::autoBuildAndPushGitHubProject,
                                 onOpenSettings = { viewModel.setSettingsOpen(true) },
                                 onShowToast = viewModel::showToast
                             )
@@ -301,11 +335,14 @@ class MainActivity : ComponentActivity() {
                             githubMessage = githubMessage,
                             telegramStatus = telegramStatus,
                             isOverlayRunning = isOverlayRunning,
+                            isBanglaVoiceMissing = isBanglaVoiceMissing,
+                            ttsStatusMessage = ttsStatusMessage,
                             onSave = viewModel::updateSettings,
                             onSaveAndVerifyGeminiKey = viewModel::saveAndVerifyGeminiKey,
                             onTestGitHub = viewModel::verifyGitHubConnection,
                             onTestTelegram = viewModel::verifyTelegramBot,
                             onTestVoice = viewModel::testVoice,
+                            onOpenTtsSettings = viewModel::openTtsSettings,
                             onToggleOverlay = viewModel::toggleFloatingOverlay,
                             onClearTranscript = viewModel::clearTranscript,
                             onDismiss = { viewModel.setSettingsOpen(false) }

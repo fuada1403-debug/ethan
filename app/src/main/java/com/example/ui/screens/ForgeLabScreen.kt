@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -70,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ForgeSection
 import com.example.model.GitHubRepoInfo
+import com.example.model.GitHubWorkflowRun
 import com.example.model.WorkspaceFile
 import com.example.ui.theme.CrimsonBorder
 import com.example.ui.theme.CrimsonBorderSubtle
@@ -81,13 +86,14 @@ import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.RoseMuted
 import com.example.ui.theme.RoseText
+import com.example.ui.theme.StatusOk
 import com.example.ui.theme.VoidBlack
 
 private val BuilderPresets = listOf(
     Triple("Telegram Bot", "telegram_bot.py", "Build a complete Python Telegram bot using python-telegram-bot v21 with /start, /help, and echo commands reading BOT_TOKEN from environment."),
     Triple("Python Script", "auto_organizer.py", "Write a clean Python 3 script that organizes files in a folder by extension into subfolders with dry-run support."),
     Triple("HTML Web App", "hud_dashboard.html", "Create a single-file dark crimson futuristic personal HUD dashboard web app with clock, notes, and animated red eye."),
-    Triple("GH Action YAML", "android_ci.yml", "Create a GitHub Actions workflow YAML to build an Android Gradle project and upload the debug APK artifact.")
+    Triple("GH Action YAML", "build.yml", "Create a GitHub Actions workflow YAML to build an Android Gradle project and upload the debug APK artifact.")
 )
 
 @Composable
@@ -100,6 +106,7 @@ fun ForgeLabScreen(
     isGeneratingCode: Boolean,
     githubUser: String,
     githubRepos: List<GitHubRepoInfo>,
+    githubWorkflowRuns: List<GitHubWorkflowRun>,
     githubBusy: Boolean,
     githubMessage: String,
     hasGithubToken: Boolean,
@@ -113,6 +120,8 @@ fun ForgeLabScreen(
     onCreateRepo: (String, String, Boolean) -> Unit,
     onPushFileToGitHub: (String, String, String, String, String) -> Unit,
     onDispatchWorkflow: (String, String, String) -> Unit,
+    onRefreshWorkflowRuns: (String) -> Unit,
+    onAutoBuildProject: (String, String, String, String, String) -> Unit,
     onOpenSettings: () -> Unit,
     onShowToast: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -136,7 +145,7 @@ fun ForgeLabScreen(
                     color = RoseText
                 )
                 Text(
-                    text = "Workspace files, AI code builder & GitHub API",
+                    text = "Workspace files, AI builder & GitHub APK CI",
                     style = MaterialTheme.typography.bodySmall,
                     color = RoseMuted
                 )
@@ -152,7 +161,6 @@ fun ForgeLabScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // Segmented section pills
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -218,6 +226,7 @@ fun ForgeLabScreen(
                 activeFileContent = activeFileContent,
                 githubUser = githubUser,
                 githubRepos = githubRepos,
+                workflowRuns = githubWorkflowRuns,
                 busy = githubBusy,
                 message = githubMessage,
                 hasToken = hasGithubToken,
@@ -225,6 +234,8 @@ fun ForgeLabScreen(
                 onCreateRepo = onCreateRepo,
                 onPushFile = onPushFileToGitHub,
                 onDispatchWorkflow = onDispatchWorkflow,
+                onRefreshWorkflowRuns = onRefreshWorkflowRuns,
+                onAutoBuildProject = onAutoBuildProject,
                 onOpenSettings = onOpenSettings,
                 onOpenFile = onOpenFile
             )
@@ -622,6 +633,7 @@ private fun GitHubPanel(
     activeFileContent: String,
     githubUser: String,
     githubRepos: List<GitHubRepoInfo>,
+    workflowRuns: List<GitHubWorkflowRun>,
     busy: Boolean,
     message: String,
     hasToken: Boolean,
@@ -629,21 +641,39 @@ private fun GitHubPanel(
     onCreateRepo: (String, String, Boolean) -> Unit,
     onPushFile: (String, String, String, String, String) -> Unit,
     onDispatchWorkflow: (String, String, String) -> Unit,
+    onRefreshWorkflowRuns: (String) -> Unit,
+    onAutoBuildProject: (String, String, String, String, String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenFile: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var selectedRepo by remember(githubRepos) {
         mutableStateOf(githubRepos.firstOrNull()?.fullName.orEmpty())
     }
     var branch by remember { mutableStateOf("main") }
     var commitMessage by remember { mutableStateOf("feat: commit via Ahona") }
-    var workflowFile by remember { mutableStateOf("android_ci.yml") }
+    var workflowFile by remember { mutableStateOf("build.yml") }
     var showCreateRepo by remember { mutableStateOf(false) }
+
+    // Auto-Builder state
+    var buildType by remember { mutableStateOf("android_apk") }
+    var buildProjectName by remember { mutableStateOf("AhonaMiniApp") }
+    var buildSpec by remember { mutableStateOf("A sleek black & red counter or Telegram bot app ready to build via GitHub Actions.") }
+
+    fun openUrl(url: String) {
+        if (url.isBlank()) return
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 16.dp)
+        contentPadding = PaddingValues(bottom = 18.dp)
     ) {
         if (!hasToken) {
             item {
@@ -659,7 +689,7 @@ private fun GitHubPanel(
                     ) {
                         Text("Connect GitHub Token", style = MaterialTheme.typography.titleMedium, color = CrimsonGlow)
                         Text(
-                            "Enter your GitHub Personal Access Token (with repo scope) in Settings to create repos, push workspace files, and dispatch Actions workflows.",
+                            "Enter your GitHub Personal Access Token (with repo & workflow scope) in Settings to auto-build APKs/bots, push files, and inspect Actions artifacts.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = RoseMuted
                         )
@@ -735,6 +765,7 @@ private fun GitHubPanel(
                                 onClick = {
                                     selectedRepo = repo.fullName
                                     branch = repo.defaultBranch
+                                    onRefreshWorkflowRuns(repo.fullName)
                                 },
                                 label = { Text(repo.name) },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -749,7 +780,165 @@ private fun GitHubPanel(
                 }
             }
 
+            // Auto-Builder APK / Bot Card
             item {
+                Surface(
+                    color = ObsidianElevated,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, CrimsonNeon.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Build, contentDescription = null, tint = CrimsonNeon, modifier = Modifier.size(20.dp))
+                            Text("AUTO-BUILD APK / BOT", style = MaterialTheme.typography.labelLarge, color = CrimsonGlow)
+                        }
+                        Text(
+                            "Generates project files + .github/workflows/build.yml, pushes them to your repo, and tracks the build artifact link.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RoseMuted
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("android_apk" to "Android APK", "python_bot" to "Python Bot").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = buildType == id,
+                                    onClick = { buildType = id },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = CrimsonDark,
+                                        selectedLabelColor = CrimsonGlow,
+                                        containerColor = VoidBlack,
+                                        labelColor = RoseMuted
+                                    )
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = buildProjectName,
+                            onValueChange = { buildProjectName = it },
+                            label = { Text("Project name") },
+                            singleLine = true,
+                            colors = ahonaFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = buildSpec,
+                            onValueChange = { buildSpec = it },
+                            label = { Text("What should Ahona build?") },
+                            colors = ahonaFieldColors(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 68.dp)
+                        )
+                        Button(
+                            onClick = {
+                                onAutoBuildProject(selectedRepo, branch, buildProjectName, buildType, buildSpec)
+                            },
+                            enabled = !busy && selectedRepo.contains("/") && buildProjectName.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonNeon, contentColor = VoidBlack),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_autobuild_button")
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Generate, Push & Build")
+                        }
+                    }
+                }
+            }
+
+            // Workflow runs & artifact links
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("ACTIONS BUILDS & ARTIFACTS", style = MaterialTheme.typography.labelLarge, color = RoseMuted)
+                    IconButton(
+                        onClick = { onRefreshWorkflowRuns(selectedRepo) },
+                        enabled = !busy && selectedRepo.contains("/")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh build runs", tint = CrimsonGlow)
+                    }
+                }
+                if (workflowRuns.isEmpty()) {
+                    Text(
+                        text = "Select a repo and tap Refresh to see GitHub Actions build statuses & APK artifacts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RoseMuted
+                    )
+                }
+            }
+
+            items(workflowRuns, key = { it.id }) { run ->
+                val ok = run.conclusion.equals("success", ignoreCase = true)
+                val failed = run.conclusion.equals("failure", ignoreCase = true)
+                val badgeColor = when {
+                    ok -> StatusOk
+                    failed -> CrimsonNeon
+                    else -> CrimsonGlow
+                }
+                Surface(
+                    color = ObsidianSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (ok) StatusOk.copy(alpha = 0.6f) else CrimsonBorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(run.name, style = MaterialTheme.typography.titleSmall, color = RoseText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "${run.headBranch} · ${run.status}" + if (run.conclusion.isNotBlank()) " (${run.conclusion})" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = badgeColor
+                                )
+                            }
+                            IconButton(onClick = { openUrl(run.htmlUrl) }) {
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = "Open build run", tint = RoseMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (run.artifacts.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                run.artifacts.forEach { artifact ->
+                                    OutlinedButton(
+                                        onClick = { openUrl(artifact.downloadUrl) },
+                                        border = BorderStroke(1.dp, StatusOk),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, tint = StatusOk, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(artifact.name, style = MaterialTheme.typography.labelSmall, color = StatusOk)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                HorizontalDivider(color = CrimsonBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
                 Text("COMMIT WORKSPACE FILE", style = MaterialTheme.typography.labelLarge, color = RoseMuted)
                 Spacer(Modifier.height(6.dp))
                 if (files.isNotEmpty()) {

@@ -5,11 +5,13 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +37,12 @@ class AhonaVoiceEngine(
 
     private val _partialText = MutableStateFlow("")
     val partialText: StateFlow<String> = _partialText.asStateFlow()
+
+    private val _isBanglaVoiceMissing = MutableStateFlow(false)
+    val isBanglaVoiceMissing: StateFlow<Boolean> = _isBanglaVoiceMissing.asStateFlow()
+
+    private val _ttsStatusMessage = MutableStateFlow("Initializing voice engine…")
+    val ttsStatusMessage: StateFlow<String> = _ttsStatusMessage.asStateFlow()
 
     private var pulseRunnable: Runnable? = null
 
@@ -77,7 +85,43 @@ class AhonaVoiceEngine(
                     }
                 }
             })
+            checkBanglaAvailability()
+        } else {
+            ttsReady = false
+            _ttsStatusMessage.value = "TTS engine unavailable on this device."
         }
+    }
+
+    fun checkBanglaAvailability() {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        val bd = engine.isLanguageAvailable(Locale.forLanguageTag("bn-BD"))
+        val ind = engine.isLanguageAvailable(Locale.forLanguageTag("bn-IN"))
+        val hasBangla = bd >= TextToSpeech.LANG_AVAILABLE || ind >= TextToSpeech.LANG_AVAILABLE
+        _isBanglaVoiceMissing.value = !hasBangla
+        _ttsStatusMessage.value = if (hasBangla) {
+            val tag = if (bd >= TextToSpeech.LANG_AVAILABLE) "bn-BD" else "bn-IN"
+            "Voice ready · Bangla ($tag) & Multilingual active"
+        } else {
+            "Bangla voice pack missing · Install via TTS Settings"
+        }
+    }
+
+    fun openTtsSettings(): Boolean {
+        val candidates = listOf(
+            Intent("com.android.settings.TTS_SETTINGS"),
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launched = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (launched) return true
+        }
+        return false
     }
 
     fun isSpeechRecognitionAvailable(): Boolean =
@@ -105,7 +149,6 @@ class AhonaVoiceEngine(
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    // Typical rmsdB ranges from -2 to 10; normalize softly to 0..1
                     val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                     _amplitude.value = normalized
                 }
@@ -194,8 +237,8 @@ class AhonaVoiceEngine(
     fun speak(
         text: String,
         languageCode: String,
-        pitch: Float,
-        rate: Float
+        pitch: Float = 1.25f,
+        rate: Float = 1.0f
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -203,27 +246,36 @@ class AhonaVoiceEngine(
             val engine = tts ?: return@post
             if (!ttsReady) return@post
 
-            val locale = resolveLocale(clean, languageCode)
-            val langResult = engine.setLanguage(locale)
-            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                engine.language = Locale.US
+            val targetLocales = resolveLocaleCandidates(clean, languageCode)
+            var activeLocale: Locale? = null
+            for (candidate in targetLocales) {
+                val res = engine.setLanguage(candidate)
+                if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
+                    activeLocale = candidate
+                    break
+                }
             }
 
-            // Pick a soft female voice matching the locale when available on device.
-            runCatching {
-                val voices = engine.voices.orEmpty()
-                val femaleCandidate = voices.firstOrNull { voice ->
-                    voice.locale.language == engine.voice?.locale?.language &&
-                        (voice.name.contains("female", ignoreCase = true) ||
-                            voice.name.contains("sfg", ignoreCase = true) ||
-                            voice.name.contains("iom", ignoreCase = true) ||
-                            voice.name.contains("iol", ignoreCase = true) ||
-                            voice.name.contains("tpf", ignoreCase = true) ||
-                            voice.name.contains("bna", ignoreCase = true) ||
-                            voice.name.contains("enf", ignoreCase = true))
+            if (activeLocale == null) {
+                val needsBangla = targetLocales.any { it.language == "bn" }
+                if (needsBangla) {
+                    _isBanglaVoiceMissing.value = true
+                    _ttsStatusMessage.value = "Bangla voice pack missing · Install via TTS Settings"
                 }
-                if (femaleCandidate != null) {
-                    engine.voice = femaleCandidate
+                engine.language = Locale.US
+                activeLocale = Locale.US
+            } else if (activeLocale.language == "bn") {
+                _isBanglaVoiceMissing.value = false
+                _ttsStatusMessage.value = "Speaking in Bangla (${activeLocale.toLanguageTag()})"
+            } else {
+                _ttsStatusMessage.value = "Speaking in ${activeLocale.displayLanguage} (${activeLocale.toLanguageTag()})"
+            }
+
+            // Pick the best matching female voice on the device for a cute tone.
+            runCatching {
+                val bestVoice = pickBestFemaleVoice(engine.voices.orEmpty(), activeLocale)
+                if (bestVoice != null) {
+                    engine.voice = bestVoice
                 }
             }
 
@@ -241,20 +293,81 @@ class AhonaVoiceEngine(
         }
     }
 
-    private fun resolveLocale(text: String, hintCode: String): Locale {
-        // Detect script automatically so Bangla/Hindi/Japanese always sound natural.
+    private fun resolveLocaleCandidates(text: String, hintCode: String): List<Locale> {
         val hasBengali = text.any { it in '\u0980'..'\u09FF' }
         val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
         val hasJapanese = text.any { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' }
+        val hasKorean = text.any { it in '\uAC00'..'\uD7AF' }
         val hasArabic = text.any { it in '\u0600'..'\u06FF' }
-        return when {
-            hasBengali -> Locale.forLanguageTag("bn-BD")
-            hasDevanagari -> Locale.forLanguageTag("hi-IN")
-            hasJapanese -> Locale.JAPANESE
-            hasArabic -> Locale.forLanguageTag("ar-SA")
-            hintCode.isNotBlank() && hintCode != "auto" -> Locale.forLanguageTag(hintCode)
-            else -> Locale.getDefault()
+        val hasCyrillic = text.any { it in '\u0400'..'\u04FF' }
+        val hasThai = text.any { it in '\u0E00'..'\u0E7F' }
+
+        val list = mutableListOf<Locale>()
+        when {
+            hasBengali -> {
+                list.add(Locale.forLanguageTag("bn-BD"))
+                list.add(Locale.forLanguageTag("bn-IN"))
+            }
+            hasDevanagari -> list.add(Locale.forLanguageTag("hi-IN"))
+            hasJapanese -> list.add(Locale.forLanguageTag("ja-JP"))
+            hasKorean -> list.add(Locale.forLanguageTag("ko-KR"))
+            hasArabic -> {
+                list.add(Locale.forLanguageTag("ar-SA"))
+                list.add(Locale.forLanguageTag("ar-EG"))
+            }
+            hasCyrillic -> list.add(Locale.forLanguageTag("ru-RU"))
+            hasThai -> list.add(Locale.forLanguageTag("th-TH"))
+            hintCode.isNotBlank() && hintCode != "auto" -> {
+                val parsed = Locale.forLanguageTag(hintCode)
+                list.add(parsed)
+                if (parsed.language == "bn") {
+                    list.add(Locale.forLanguageTag("bn-BD"))
+                    list.add(Locale.forLanguageTag("bn-IN"))
+                }
+            }
+            else -> list.add(Locale.forLanguageTag("en-US"))
         }
+        if (list.none { it.language == "en" }) {
+            list.add(Locale.US)
+        }
+        return list
+    }
+
+    private fun pickBestFemaleVoice(voices: Set<Voice>, targetLocale: Locale): Voice? {
+        val femaleHints = listOf(
+            "female", "woman", "sfg", "iom", "iol", "tpf", "bna", "bnb",
+            "bn-bd-x-ban", "bn-in-x-bnf", "hi-in-x-hia", "hi-in-x-hic",
+            "en-us-x-sfg", "en-us-x-tpf", "en-us-x-iob", "en-gb-x-gba",
+            "ja-jp-x-jab", "enf", "hif", "jaf", "#female"
+        )
+        val maleHints = listOf("male", "man", "bar", "iom-local" /* keep generic neutral */)
+
+        return voices
+            .filter { it.locale.language.equals(targetLocale.language, ignoreCase = true) }
+            .maxByOrNull { voice ->
+                var score = 0
+                val lowerName = voice.name.lowercase(Locale.ROOT)
+                val lowerFeatures = voice.features.joinToString(" ").lowercase(Locale.ROOT)
+                if (voice.locale.country.equals(targetLocale.country, ignoreCase = true)) {
+                    score += 40
+                }
+                if (femaleHints.any { lowerName.contains(it) || lowerFeatures.contains(it) }) {
+                    score += 100
+                }
+                if (lowerName.contains("-male") || lowerName.contains("#male") || lowerFeatures.contains("male")) {
+                    if (!lowerName.contains("female") && !lowerFeatures.contains("female")) {
+                        score -= 80
+                    }
+                }
+                if (maleHints.any { it == "male" && lowerName.contains("male") && !lowerName.contains("female") }) {
+                    score -= 40
+                }
+                if (!voice.isNetworkConnectionRequired) {
+                    score += 15
+                }
+                score += (voice.quality / 50)
+                score
+            }
     }
 
     private fun startSpeakingPulse() {

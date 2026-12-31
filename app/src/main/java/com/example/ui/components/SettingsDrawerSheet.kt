@@ -97,11 +97,14 @@ fun SettingsDrawerSheet(
     githubMessage: String,
     telegramStatus: String,
     isOverlayRunning: Boolean,
+    isBanglaVoiceMissing: Boolean,
+    ttsStatusMessage: String,
     onSave: (AhonaSettings) -> Unit,
     onSaveAndVerifyGeminiKey: (String) -> Unit,
     onTestGitHub: () -> Unit,
     onTestTelegram: () -> Unit,
     onTestVoice: () -> Unit,
+    onOpenTtsSettings: () -> Unit,
     onToggleOverlay: () -> Unit,
     onClearTranscript: () -> Unit,
     onDismiss: () -> Unit
@@ -584,6 +587,32 @@ fun SettingsDrawerSheet(
                     Spacer(Modifier.width(6.dp))
                     Text(if (isOverlayRunning) "Hide Eye" else "Float Eye")
                 }
+            }
+
+            if (ttsStatusMessage.isNotBlank()) {
+                Text(
+                    text = ttsStatusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isBanglaVoiceMissing) CrimsonGlow else StatusOk
+                )
+            }
+
+            OutlinedButton(
+                onClick = onOpenTtsSettings,
+                border = BorderStroke(1.dp, if (isBanglaVoiceMissing) CrimsonNeon else CrimsonBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = if (isBanglaVoiceMissing) CrimsonGlow else RoseText
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_tts_settings_button")
+            ) {
+                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (isBanglaVoiceMissing) stringResource(R.string.btn_tts_settings)
+                    else "Android TTS Voice Settings"
+                )
             }
 
             OutlinedButton(
