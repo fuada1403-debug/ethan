@@ -10,6 +10,7 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): AhonaSettings = AhonaSettings(
+        geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty(),
         githubToken = prefs.getString(KEY_GITHUB_TOKEN, "").orEmpty(),
         telegramBotToken = prefs.getString(KEY_TELEGRAM_TOKEN, "").orEmpty(),
         telegramDefaultChatId = prefs.getString(KEY_TELEGRAM_CHAT_ID, "").orEmpty(),
@@ -23,6 +24,7 @@ class SettingsStore(context: Context) {
 
     fun save(settings: AhonaSettings) {
         prefs.edit()
+            .putString(KEY_GEMINI_API_KEY, settings.geminiApiKey.trim())
             .putString(KEY_GITHUB_TOKEN, settings.githubToken.trim())
             .putString(KEY_TELEGRAM_TOKEN, settings.telegramBotToken.trim())
             .putString(KEY_TELEGRAM_CHAT_ID, settings.telegramDefaultChatId.trim())
@@ -75,6 +77,7 @@ class SettingsStore(context: Context) {
 
     companion object {
         const val PREFS_NAME = "ahona_secure_prefs"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GITHUB_TOKEN = "github_token"
         private const val KEY_TELEGRAM_TOKEN = "telegram_token"
         private const val KEY_TELEGRAM_CHAT_ID = "telegram_chat_id"

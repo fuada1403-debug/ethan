@@ -8,7 +8,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AhonaAiService
 import com.example.data.AhonaDatabase
+import com.example.data.GeminiApiException
 import com.example.data.GitHubClient
+import com.example.data.MISSING_API_KEY_MESSAGE
 import com.example.data.SettingsStore
 import com.example.data.TelegramClient
 import com.example.data.TranscriptEntity
@@ -18,6 +20,7 @@ import com.example.model.AhonaActionType
 import com.example.model.AhonaSettings
 import com.example.model.AhonaTab
 import com.example.model.AssistantStatus
+import com.example.model.ChatMessage
 import com.example.model.DeviceActionLog
 import com.example.model.ForgeSection
 import com.example.model.GamingMacro
@@ -27,8 +30,6 @@ import com.example.model.WorkspaceFile
 import com.example.service.AhonaAccessibilityService
 import com.example.service.AhonaOverlayService
 import com.example.voice.AhonaVoiceEngine
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,7 +53,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
     private val deviceExecutor = DeviceActionExecutor(application)
     private val transcriptDao = AhonaDatabase.getInstance(application).transcriptDao()
 
-    private val conversationHistory = mutableListOf<Content>()
+    private val conversationHistory = mutableListOf<ChatMessage>()
 
     private val voiceEngine = AhonaVoiceEngine(
         context = application,
@@ -100,14 +101,25 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
     private val _status = MutableStateFlow(AssistantStatus.STANDBY)
     val status: StateFlow<AssistantStatus> = _status.asStateFlow()
 
-    private val _statusNote = MutableStateFlow("Tap the crimson eye or speak to Ahona.")
+    private val _settings = MutableStateFlow(settingsStore.load())
+    val settings: StateFlow<AhonaSettings> = _settings.asStateFlow()
+
+    private val _statusNote = MutableStateFlow(
+        if (_settings.value.geminiApiKey.isBlank()) MISSING_API_KEY_MESSAGE
+        else "Tap the crimson eye or speak to Ahona."
+    )
     val statusNote: StateFlow<String> = _statusNote.asStateFlow()
 
     private val _streamingReply = MutableStateFlow("")
     val streamingReply: StateFlow<String> = _streamingReply.asStateFlow()
 
-    private val _settings = MutableStateFlow(settingsStore.load())
-    val settings: StateFlow<AhonaSettings> = _settings.asStateFlow()
+    private val _geminiStatus = MutableStateFlow(
+        if (_settings.value.geminiApiKey.isBlank()) "No API key saved" else "Key saved locally"
+    )
+    val geminiStatus: StateFlow<String> = _geminiStatus.asStateFlow()
+
+    private val _geminiVerifying = MutableStateFlow(false)
+    val geminiVerifying: StateFlow<Boolean> = _geminiVerifying.asStateFlow()
 
     private val _settingsOpen = MutableStateFlow(false)
     val settingsOpen: StateFlow<Boolean> = _settingsOpen.asStateFlow()
@@ -224,6 +236,18 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val displayPrompt = prompt.ifBlank { "Inspect this image for me." }
+        val apiKey = _settings.value.geminiApiKey.trim()
+
+        if (apiKey.isBlank()) {
+            _status.value = AssistantStatus.STANDBY
+            _statusNote.value = MISSING_API_KEY_MESSAGE
+            _toastMessage.value = MISSING_API_KEY_MESSAGE
+            viewModelScope.launch {
+                appendTranscript(isUser = true, text = displayPrompt, actionTag = if (attachedImage != null) "VISION" else "")
+                appendTranscript(isUser = false, text = MISSING_API_KEY_MESSAGE, actionTag = "SETUP")
+            }
+            return
+        }
 
         viewModelScope.launch {
             _status.value = AssistantStatus.THINKING
@@ -234,6 +258,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val screenText = AhonaAccessibilityService.getActive()?.captureScreenText(1200)
                 val response = aiService.sendCommand(
+                    apiKey = apiKey,
                     userPrompt = displayPrompt,
                     history = conversationHistory.toList().takeLast(12),
                     preferredLanguage = _settings.value.preferredLanguage,
@@ -244,8 +269,8 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
 
-                conversationHistory.add(content("user") { text(displayPrompt) })
-                conversationHistory.add(content("model") { text(response.reply) })
+                conversationHistory.add(ChatMessage(isUser = true, text = displayPrompt))
+                conversationHistory.add(ChatMessage(isUser = false, text = response.reply))
 
                 val actionSummary = if (response.action != AhonaActionType.NONE) {
                     _status.value = AssistantStatus.EXECUTING
@@ -285,6 +310,13 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
                 appendTranscript(false, "Request timed out. Please try again.", "TIMEOUT")
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: GeminiApiException) {
+                val detail = e.message ?: "Gemini API error."
+                Log.e(TAG, "Gemini API error: $detail", e)
+                _streamingReply.value = ""
+                _status.value = AssistantStatus.ERROR
+                _statusNote.value = detail
+                appendTranscript(false, detail, "API ERROR")
             } catch (e: Exception) {
                 val detail = e.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: e.message?.takeIf { it.isNotBlank() }
@@ -523,12 +555,19 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             _toastMessage.value = "Describe the script or bot to build."
             return
         }
+        val apiKey = _settings.value.geminiApiKey.trim()
+        if (apiKey.isBlank()) {
+            _toastMessage.value = MISSING_API_KEY_MESSAGE
+            _statusNote.value = MISSING_API_KEY_MESSAGE
+            return
+        }
         viewModelScope.launch {
             _isGeneratingCode.value = true
             _codeOutput.value = ""
             _status.value = AssistantStatus.THINKING
             try {
                 val result = aiService.generateCodeStream(
+                    apiKey = apiKey,
                     specPrompt = spec,
                     targetFileName = fileName.ifBlank { "script.py" },
                     languageHint = language,
@@ -554,8 +593,44 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(newSettings: AhonaSettings) {
-        _settings.value = newSettings
-        settingsStore.save(newSettings)
+        val trimmed = newSettings.copy(geminiApiKey = newSettings.geminiApiKey.trim())
+        _settings.value = trimmed
+        settingsStore.save(trimmed)
+        if (trimmed.geminiApiKey.isBlank()) {
+            _geminiStatus.value = "No API key saved"
+            if (_status.value == AssistantStatus.STANDBY) {
+                _statusNote.value = MISSING_API_KEY_MESSAGE
+            }
+        } else if (_statusNote.value == MISSING_API_KEY_MESSAGE) {
+            _statusNote.value = "Tap the crimson eye or speak to Ahona."
+        }
+    }
+
+    fun saveAndVerifyGeminiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        val updated = _settings.value.copy(geminiApiKey = clean)
+        updateSettings(updated)
+        if (clean.isBlank()) {
+            _geminiStatus.value = "API key cleared"
+            _toastMessage.value = MISSING_API_KEY_MESSAGE
+            return
+        }
+        viewModelScope.launch {
+            _geminiVerifying.value = true
+            _geminiStatus.value = "Verifying key…"
+            aiService.verifyApiKey(clean)
+                .onSuccess { msg ->
+                    _geminiStatus.value = msg
+                    _statusNote.value = "Tap the crimson eye or speak to Ahona."
+                    _status.value = AssistantStatus.STANDBY
+                    _toastMessage.value = "AHONA activated!"
+                }
+                .onFailure { err ->
+                    _geminiStatus.value = err.localizedMessage ?: "Verification failed"
+                    _toastMessage.value = _geminiStatus.value
+                }
+            _geminiVerifying.value = false
+        }
     }
 
     fun testVoice() {

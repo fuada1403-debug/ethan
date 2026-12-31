@@ -77,7 +77,13 @@ data class GamingMacro(
     val intervalMs: Long
 )
 
+data class ChatMessage(
+    val isUser: Boolean,
+    val text: String
+)
+
 data class AhonaSettings(
+    val geminiApiKey: String = "",
     val githubToken: String = "",
     val telegramBotToken: String = "",
     val telegramDefaultChatId: String = "",

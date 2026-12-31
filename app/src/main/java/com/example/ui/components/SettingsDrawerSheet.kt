@@ -20,12 +20,15 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -83,10 +86,13 @@ private val LanguageOptions = listOf(
 @Composable
 fun SettingsDrawerSheet(
     settings: AhonaSettings,
+    geminiStatus: String,
+    geminiVerifying: Boolean,
     githubMessage: String,
     telegramStatus: String,
     isOverlayRunning: Boolean,
     onSave: (AhonaSettings) -> Unit,
+    onSaveAndVerifyGeminiKey: (String) -> Unit,
     onTestGitHub: () -> Unit,
     onTestTelegram: () -> Unit,
     onTestVoice: () -> Unit,
@@ -95,9 +101,11 @@ fun SettingsDrawerSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var geminiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var githubToken by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
     var telegramToken by remember(settings.telegramBotToken) { mutableStateOf(settings.telegramBotToken) }
     var telegramChatId by remember(settings.telegramDefaultChatId) { mutableStateOf(settings.telegramDefaultChatId) }
+    var showGeminiKey by remember { mutableStateOf(false) }
     var showGhToken by remember { mutableStateOf(false) }
     var showTgToken by remember { mutableStateOf(false) }
 
@@ -150,43 +158,114 @@ fun SettingsDrawerSheet(
                 }
             }
 
-            // 1. Gemini AI Status (Firebase AI Logic — no client API key required)
+            // 1. Gemini API Key (Direct REST API — no Firebase required)
+            val hasGeminiKey = settings.geminiApiKey.isNotBlank()
+            val isKeyVerified = geminiStatus.startsWith("Active", ignoreCase = true)
             Surface(
                 color = ObsidianElevated,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, CrimsonBorder)
+                border = BorderStroke(1.dp, if (hasGeminiKey) CrimsonBorder else CrimsonNeon)
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = CrimsonNeon,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "GEMINI AI ENGINE",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = RoseText
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = CrimsonNeon,
+                            modifier = Modifier.size(22.dp)
                         )
-                        Text(
-                            text = "Connected via Firebase AI Logic (App Check active). No API key required.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = RoseMuted
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "GEMINI API KEY",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = RoseText
+                            )
+                            Text(
+                                text = geminiStatus.ifBlank {
+                                    if (hasGeminiKey) "Key saved locally" else "Enter your key to activate AHONA"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when {
+                                    isKeyVerified -> StatusOk
+                                    hasGeminiKey -> RoseMuted
+                                    else -> CrimsonGlow
+                                }
+                            )
+                        }
+                        Icon(
+                            imageVector = if (isKeyVerified || hasGeminiKey) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                            contentDescription = if (hasGeminiKey) "Saved" else "Required",
+                            tint = if (isKeyVerified) StatusOk else if (hasGeminiKey) CrimsonGlow else CrimsonNeon,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Connected",
-                        tint = StatusOk,
-                        modifier = Modifier.size(20.dp)
+
+                    OutlinedTextField(
+                        value = geminiKey,
+                        onValueChange = { geminiKey = it },
+                        label = { Text("Gemini API Key") },
+                        placeholder = { Text("AIzaSy…") },
+                        singleLine = true,
+                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                Icon(
+                                    imageVector = if (showGeminiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Toggle API key visibility",
+                                    tint = RoseMuted
+                                )
+                            }
+                        },
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_api_key_input")
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onSaveAndVerifyGeminiKey(geminiKey) },
+                            enabled = !geminiVerifying,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CrimsonNeon,
+                                contentColor = VoidBlack
+                            ),
+                            modifier = Modifier.testTag("gemini_save_button")
+                        ) {
+                            if (geminiVerifying) {
+                                CircularProgressIndicator(
+                                    color = VoidBlack,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Verifying…")
+                            } else {
+                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save & Verify")
+                            }
+                        }
+                        Text(
+                            text = "Direct REST mode · no Firebase",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RoseMuted,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 

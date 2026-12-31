@@ -69,9 +69,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent before UI or Firebase operations.
-        configureAppCheck(this, intent)
-
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.BLACK),
             navigationBarStyle = SystemBarStyle.dark(Color.BLACK)
@@ -108,6 +105,8 @@ class MainActivity : ComponentActivity() {
                 val githubRepos by viewModel.githubRepos.collectAsStateWithLifecycle()
                 val githubBusy by viewModel.githubBusy.collectAsStateWithLifecycle()
                 val githubMessage by viewModel.githubMessage.collectAsStateWithLifecycle()
+                val geminiStatus by viewModel.geminiStatus.collectAsStateWithLifecycle()
+                val geminiVerifying by viewModel.geminiVerifying.collectAsStateWithLifecycle()
                 val telegramStatus by viewModel.telegramStatus.collectAsStateWithLifecycle()
                 val macros by viewModel.macros.collectAsStateWithLifecycle()
                 val actionLogs by viewModel.actionLogs.collectAsStateWithLifecycle()
@@ -297,10 +296,13 @@ class MainActivity : ComponentActivity() {
                     if (settingsOpen) {
                         SettingsDrawerSheet(
                             settings = settings,
+                            geminiStatus = geminiStatus,
+                            geminiVerifying = geminiVerifying,
                             githubMessage = githubMessage,
                             telegramStatus = telegramStatus,
                             isOverlayRunning = isOverlayRunning,
                             onSave = viewModel::updateSettings,
+                            onSaveAndVerifyGeminiKey = viewModel::saveAndVerifyGeminiKey,
                             onTestGitHub = viewModel::verifyGitHubConnection,
                             onTestTelegram = viewModel::verifyTelegramBot,
                             onTestVoice = viewModel::testVoice,
