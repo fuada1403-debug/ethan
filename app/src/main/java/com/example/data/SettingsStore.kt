@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.model.AhonaSettings
+import com.example.model.DEFAULT_GEMINI_MODEL
 import com.example.model.GamingMacro
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,22 +10,41 @@ import org.json.JSONObject
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun load(): AhonaSettings = AhonaSettings(
-        geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty(),
-        githubToken = prefs.getString(KEY_GITHUB_TOKEN, "").orEmpty(),
-        telegramBotToken = prefs.getString(KEY_TELEGRAM_TOKEN, "").orEmpty(),
-        telegramDefaultChatId = prefs.getString(KEY_TELEGRAM_CHAT_ID, "").orEmpty(),
-        preferredLanguage = prefs.getString(KEY_LANGUAGE, "auto") ?: "auto",
-        voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 1.18f).coerceIn(0.6f, 1.8f),
-        voiceRate = prefs.getFloat(KEY_VOICE_RATE, 0.96f).coerceIn(0.6f, 1.6f),
-        wakeWordEnabled = prefs.getBoolean(KEY_WAKE_WORD, true),
-        speakResponses = prefs.getBoolean(KEY_SPEAK_RESPONSES, true),
-        gamingOverlayEnabled = prefs.getBoolean(KEY_GAMING_OVERLAY, false)
-    )
+    fun load(): AhonaSettings {
+        val rawModel = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)
+            ?.trim()
+            ?.removePrefix("models/")
+            .orEmpty()
+        val normalizedModel = if (
+            rawModel.isBlank() ||
+            rawModel.contains("1.5") ||
+            rawModel.contains("2.0") ||
+            rawModel.contains("2.5")
+        ) DEFAULT_GEMINI_MODEL else rawModel
+
+        return AhonaSettings(
+            geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty(),
+            geminiModel = normalizedModel,
+            githubToken = prefs.getString(KEY_GITHUB_TOKEN, "").orEmpty(),
+            telegramBotToken = prefs.getString(KEY_TELEGRAM_TOKEN, "").orEmpty(),
+            telegramDefaultChatId = prefs.getString(KEY_TELEGRAM_CHAT_ID, "").orEmpty(),
+            preferredLanguage = prefs.getString(KEY_LANGUAGE, "auto") ?: "auto",
+            voicePitch = prefs.getFloat(KEY_VOICE_PITCH, 1.18f).coerceIn(0.6f, 1.8f),
+            voiceRate = prefs.getFloat(KEY_VOICE_RATE, 0.96f).coerceIn(0.6f, 1.6f),
+            wakeWordEnabled = prefs.getBoolean(KEY_WAKE_WORD, true),
+            speakResponses = prefs.getBoolean(KEY_SPEAK_RESPONSES, true),
+            gamingOverlayEnabled = prefs.getBoolean(KEY_GAMING_OVERLAY, false)
+        )
+    }
 
     fun save(settings: AhonaSettings) {
+        val cleanModel = settings.geminiModel
+            .trim()
+            .removePrefix("models/")
+            .ifBlank { DEFAULT_GEMINI_MODEL }
         prefs.edit()
             .putString(KEY_GEMINI_API_KEY, settings.geminiApiKey.trim())
+            .putString(KEY_GEMINI_MODEL, cleanModel)
             .putString(KEY_GITHUB_TOKEN, settings.githubToken.trim())
             .putString(KEY_TELEGRAM_TOKEN, settings.telegramBotToken.trim())
             .putString(KEY_TELEGRAM_CHAT_ID, settings.telegramDefaultChatId.trim())
@@ -78,6 +98,7 @@ class SettingsStore(context: Context) {
     companion object {
         const val PREFS_NAME = "ahona_secure_prefs"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_GITHUB_TOKEN = "github_token"
         private const val KEY_TELEGRAM_TOKEN = "telegram_token"
         private const val KEY_TELEGRAM_CHAT_ID = "telegram_chat_id"

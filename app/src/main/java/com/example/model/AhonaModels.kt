@@ -82,8 +82,11 @@ data class ChatMessage(
     val text: String
 )
 
+const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
 data class AhonaSettings(
     val geminiApiKey: String = "",
+    val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val githubToken: String = "",
     val telegramBotToken: String = "",
     val telegramDefaultChatId: String = "",

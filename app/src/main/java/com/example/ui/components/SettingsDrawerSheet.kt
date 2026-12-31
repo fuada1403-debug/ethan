@@ -74,6 +74,12 @@ import com.example.ui.theme.StatusOk
 import com.example.ui.theme.VoidBlack
 import java.util.Locale
 
+private val GeminiModelPresets = listOf(
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash"
+)
+
 private val LanguageOptions = listOf(
     "auto" to "Auto",
     "en-US" to "English",
@@ -102,6 +108,7 @@ fun SettingsDrawerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var geminiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    var geminiModel by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
     var githubToken by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
     var telegramToken by remember(settings.telegramBotToken) { mutableStateOf(settings.telegramBotToken) }
     var telegramChatId by remember(settings.telegramDefaultChatId) { mutableStateOf(settings.telegramDefaultChatId) }
@@ -230,6 +237,52 @@ fun SettingsDrawerSheet(
                             .fillMaxWidth()
                             .testTag("gemini_api_key_input")
                     )
+
+                    OutlinedTextField(
+                        value = geminiModel,
+                        onValueChange = {
+                            geminiModel = it
+                            onSave(settings.copy(geminiModel = it))
+                        },
+                        label = { Text("Gemini Model Name") },
+                        placeholder = { Text("gemini-3.5-flash-lite") },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_model_input")
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GeminiModelPresets.forEach { preset ->
+                            val selected = geminiModel.trim() == preset
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    geminiModel = preset
+                                    onSave(settings.copy(geminiModel = preset))
+                                },
+                                label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CrimsonDark,
+                                    selectedLabelColor = CrimsonGlow,
+                                    containerColor = VoidBlack,
+                                    labelColor = RoseMuted
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = CrimsonBorder,
+                                    selectedBorderColor = CrimsonNeon
+                                )
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

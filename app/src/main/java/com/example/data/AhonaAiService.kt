@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.model.AhonaActionType
 import com.example.model.AhonaResponse
 import com.example.model.ChatMessage
+import com.example.model.DEFAULT_GEMINI_MODEL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,8 +25,8 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "AhonaAiService"
 private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-private const val PRIMARY_MODEL = "gemini-2.5-flash"
-private const val FALLBACK_MODEL = "gemini-2.5-flash-lite"
+private const val PRIMARY_MODEL = DEFAULT_GEMINI_MODEL
+private const val FALLBACK_MODEL = "gemini-4-hydrogen"
 
 const val MISSING_API_KEY_MESSAGE =
     "Please open Settings (⚙️) and enter your Gemini API Key to activate AHONA"
@@ -104,6 +105,7 @@ class AhonaAiService {
 
     suspend fun sendCommand(
         apiKey: String,
+        modelName: String = PRIMARY_MODEL,
         userPrompt: String,
         history: List<ChatMessage>,
         preferredLanguage: String,
@@ -176,7 +178,7 @@ class AhonaAiService {
             .put("contents", contentsArray)
             .put("generationConfig", generationConfig)
 
-        val rawText = callWithFallback(cleanKey, payload)
+        val rawText = callWithFallback(modelName, cleanKey, payload)
         if (rawText.isBlank()) {
             throw GeminiApiException("Gemini returned an empty response. Please try again.")
         }
@@ -208,6 +210,7 @@ class AhonaAiService {
 
     suspend fun generateCodeStream(
         apiKey: String,
+        modelName: String = PRIMARY_MODEL,
         specPrompt: String,
         targetFileName: String,
         languageHint: String,
@@ -247,14 +250,18 @@ class AhonaAiService {
                     .put("temperature", 0.3)
             )
 
-        val raw = callWithFallback(cleanKey, payload)
+        val raw = callWithFallback(modelName, cleanKey, payload)
         val cleaned = stripMarkdownFence(raw)
         onChunk(cleaned)
         cleaned
     }
 
-    private fun callWithFallback(apiKey: String, payload: JSONObject): String {
-        val primaryResult = executeGenerateContent(PRIMARY_MODEL, apiKey, payload)
+    private fun normalizeModel(rawModel: String): String =
+        rawModel.trim().removePrefix("models/").ifBlank { PRIMARY_MODEL }
+
+    private fun callWithFallback(selectedModel: String, apiKey: String, payload: JSONObject): String {
+        val primary = normalizeModel(selectedModel)
+        val primaryResult = executeGenerateContent(primary, apiKey, payload)
         if (primaryResult.isSuccess) {
             return primaryResult.getOrThrow()
         }
@@ -267,14 +274,22 @@ class AhonaAiService {
             msg.contains("timed out") ||
             msg.contains("overloaded") ||
             msg.contains("quota") ||
-            msg.contains("not found")
+            msg.contains("not found") ||
+            msg.contains("no longer available")
 
-        if (!shouldFallback) {
+        val fallback = if (primary.equals(FALLBACK_MODEL, ignoreCase = true)) PRIMARY_MODEL else FALLBACK_MODEL
+        if (!shouldFallback || primary.equals(fallback, ignoreCase = true)) {
             throw firstError ?: GeminiApiException("Gemini API request failed.")
         }
 
-        Log.w(TAG, "Primary model $PRIMARY_MODEL failed ($msg); retrying with $FALLBACK_MODEL")
-        return executeGenerateContent(FALLBACK_MODEL, apiKey, payload).getOrThrow()
+        Log.w(TAG, "Primary model $primary failed ($msg); retrying with $fallback")
+        val fallbackResult = executeGenerateContent(fallback, apiKey, payload)
+        return fallbackResult.getOrElse { fallbackErr ->
+            throw GeminiApiException(
+                "${firstError?.message ?: "Model '$primary' failed."} Fallback '$fallback' also failed: ${fallbackErr.message}",
+                fallbackErr
+            )
+        }
     }
 
     private fun executeGenerateContent(
@@ -400,17 +415,19 @@ class AhonaAiService {
         val apiMessage = runCatching {
             JSONObject(body).optJSONObject("error")?.optString("message", "").orEmpty()
         }.getOrDefault("")
+        val detail = apiMessage.ifBlank { body.take(180).ifBlank { "No details returned by API." } }
         return when (code) {
             400 -> if (apiMessage.contains("API key", ignoreCase = true) || apiMessage.contains("API_KEY")) {
-                "Invalid Gemini API Key (HTTP 400). Check your key in Settings."
+                "Invalid Gemini API Key (HTTP 400): $detail"
             } else {
-                "Gemini request error (HTTP 400): ${apiMessage.ifBlank { "Bad request" }}"
+                "Gemini request error (HTTP 400): $detail"
             }
-            401, 403 -> "Invalid or unauthorized Gemini API Key (HTTP $code). Update it in Settings."
-            429 -> "Gemini rate limit or quota reached (HTTP 429). Please wait a moment and try again."
-            404 -> "Gemini model unavailable (HTTP 404): ${apiMessage.ifBlank { "Try again shortly." }}"
-            in 500..599 -> "Gemini server temporarily busy (HTTP $code). Please retry."
-            else -> "Gemini HTTP $code: ${apiMessage.ifBlank { body.take(160).ifBlank { "Unknown error" } }}"
+            401 -> "Unauthorized Gemini API Key (HTTP 401): $detail. Check your key in Settings."
+            403 -> "Access denied for Gemini API Key (HTTP 403): $detail. Check permissions or billing in Settings."
+            404 -> "Model not found or retired (HTTP 404): $detail. Open Settings to switch model (e.g. $DEFAULT_GEMINI_MODEL)."
+            429 -> "Rate limit or quota reached (HTTP 429): $detail. Please wait a moment and try again."
+            in 500..599 -> "Gemini server temporarily busy (HTTP $code): $detail"
+            else -> "Gemini HTTP $code: $detail"
         }
     }
 }

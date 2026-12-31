@@ -259,6 +259,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
                 val screenText = AhonaAccessibilityService.getActive()?.captureScreenText(1200)
                 val response = aiService.sendCommand(
                     apiKey = apiKey,
+                    modelName = _settings.value.geminiModel,
                     userPrompt = displayPrompt,
                     history = conversationHistory.toList().takeLast(12),
                     preferredLanguage = _settings.value.preferredLanguage,
@@ -568,6 +569,7 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val result = aiService.generateCodeStream(
                     apiKey = apiKey,
+                    modelName = _settings.value.geminiModel,
                     specPrompt = spec,
                     targetFileName = fileName.ifBlank { "script.py" },
                     languageHint = language,
@@ -593,7 +595,14 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(newSettings: AhonaSettings) {
-        val trimmed = newSettings.copy(geminiApiKey = newSettings.geminiApiKey.trim())
+        val cleanModel = newSettings.geminiModel
+            .trim()
+            .removePrefix("models/")
+            .ifBlank { com.example.model.DEFAULT_GEMINI_MODEL }
+        val trimmed = newSettings.copy(
+            geminiApiKey = newSettings.geminiApiKey.trim(),
+            geminiModel = cleanModel
+        )
         _settings.value = trimmed
         settingsStore.save(trimmed)
         if (trimmed.geminiApiKey.isBlank()) {
@@ -619,11 +628,11 @@ class AhonaViewModel(application: Application) : AndroidViewModel(application) {
             _geminiVerifying.value = true
             _geminiStatus.value = "Verifying key…"
             aiService.verifyApiKey(clean)
-                .onSuccess { msg ->
-                    _geminiStatus.value = msg
+                .onSuccess {
+                    _geminiStatus.value = "Active · ${_settings.value.geminiModel}"
                     _statusNote.value = "Tap the crimson eye or speak to Ahona."
                     _status.value = AssistantStatus.STANDBY
-                    _toastMessage.value = "AHONA activated!"
+                    _toastMessage.value = "AHONA activated with ${_settings.value.geminiModel}!"
                 }
                 .onFailure { err ->
                     _geminiStatus.value = err.localizedMessage ?: "Verification failed"
